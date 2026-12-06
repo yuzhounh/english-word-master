@@ -23,6 +23,7 @@ import { AiClientError } from '../lib/aiApi';
 import { useBookLongPress } from '../hooks/useBookLongPress';
 import { useBackHandler } from '../hooks/useBackHandler';
 import { BookActionMenu } from './ui/BookActionMenu';
+import { ModalDialog } from './ui/ModalDialog';
 import { DefaultBookBadge, useNotebookPreferences } from './NotebookPreferences';
 import { SortMenu } from './ui/SortMenu';
 import { useCompactLayout } from '../hooks/useCompactLayout';
@@ -1014,8 +1015,8 @@ export const WrongWordsList: React.FC<WrongWordsListProps> = ({
 
       {/* Import Modal */}
       {isImportModalOpen && (
-        <div className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="surface-card rounded-2xl max-w-xl w-full p-6 shadow-elevated space-y-5 animate-in fade-in zoom-in-95 max-h-[90vh] flex flex-col">
+        <ModalDialog label="批量导入到生词本" onDismiss={() => { if (!isEnriching) { setIsImportModalOpen(false); resetImportModal(); } }}
+          className="surface-card rounded-2xl max-w-xl w-[calc(100%-2rem)] p-6 shadow-elevated space-y-5 max-h-[90dvh] open:flex flex-col">
             
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-700/80">
@@ -1130,14 +1131,13 @@ discover`}
               </button>
             </div>
 
-          </div>
-        </div>
+        </ModalDialog>
       )}
 
       {/* Create Custom List Modal */}
       {isCreateListModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-[70] animate-fade-in">
-          <div className="surface-card rounded-3xl p-6 max-w-md w-full shadow-elevated space-y-5">
+        <ModalDialog label="新建空白词本" onDismiss={() => { setIsCreateListModalOpen(false); setNewListName(''); setCreateListError(null); }}
+          className="surface-card rounded-3xl p-6 max-w-md w-[calc(100%-2rem)] shadow-elevated space-y-5">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-700/80 pb-3">
               <div className="flex items-center gap-2 text-brand-700 font-bold text-lg">
                 <Plus className="w-5 h-5" />
@@ -1156,15 +1156,16 @@ discover`}
             </div>
 
             <div className="space-y-2">
-              <label className="block text-sm font-bold text-slate-700 dark:text-slate-300">词本名称</label>
+              <label htmlFor="new-word-list" className="block text-sm font-bold text-slate-700 dark:text-slate-300">词本名称</label>
               <input
+                id="new-word-list"
                 type="text"
                 value={newListName}
                 onChange={(e) => {
                   setNewListName(e.target.value);
                   if (createListError) setCreateListError(null);
                 }}
-                onKeyDown={(e) => e.key === 'Enter' && handleConfirmCreateList()}
+                onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && handleConfirmCreateList()}
                 placeholder="例如：七年级上册"
                 autoFocus
                 className="w-full px-3.5 py-2.5 text-sm rounded-xl surface-input focus:outline-none focus:border-brand-500 transition-all"
@@ -1193,22 +1194,20 @@ discover`}
                 创建
               </button>
             </div>
-          </div>
-        </div>
+        </ModalDialog>
       )}
 
       {/* Delete Custom List Confirmation Modal */}
       {deletingListForConfirm && (
-        <div className="fixed inset-0 z-[70] bg-slate-900/35 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => setDeletingListForConfirm(null)}>
-          <div role="dialog" aria-modal="true" aria-label="删除词本" className="surface-card rounded-3xl p-5 max-w-sm w-full shadow-elevated space-y-4" onClick={e => e.stopPropagation()}>
+        <ModalDialog label="删除词本" onDismiss={() => setDeletingListForConfirm(null)} dismissOnBackdrop
+          className="surface-card rounded-3xl p-5 max-w-sm w-[calc(100%-2rem)] shadow-elevated space-y-4">
             <h3 className="font-bold text-primary">删除词本《{deletingListForConfirm.name}》？</h3>
             <p className="text-sm text-secondary">删除此词本及其中的 {deletingListForConfirm.words.length} 个词条。其他词本中的相同单词及学习记录会保留。</p>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setDeletingListForConfirm(null)} className="px-4 py-2 rounded-xl surface-muted text-secondary">取消</button>
               <button type="button" onClick={() => { onDeleteCustomList?.(deletingListForConfirm.id); setDeletingListForConfirm(null); setSelectedCustomListId(null); setSelectedListFilter('all'); if (externalTarget !== undefined) onNavigate?.('all'); else setIsListOpen(false); }} className="px-4 py-2 rounded-xl bg-red-600 text-white font-semibold">确认删除</button>
             </div>
-          </div>
-        </div>
+        </ModalDialog>
       )}
 
     </div>

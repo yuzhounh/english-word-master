@@ -89,9 +89,9 @@ export async function applyLearningOperations(uid: string, operations: LearningO
 export const fetchWrongWordsFromFirestore = async (userId: string): Promise<WrongWordItem[]> => {
   if (!userId) return [];
   try {
-    const { db, collection, query, orderBy, getDocs } = await getStore();
+    const { db, collection, query, orderBy, getDocsFromServer } = await getStore();
     const q = query(collection(db, 'users', userId, 'wrongWords'), orderBy('errorCount', 'desc'));
-    const querySnapshot = await getDocs(q);
+    const querySnapshot = await getDocsFromServer(q);
     const words: WrongWordItem[] = [];
     querySnapshot.forEach((doc) => {
       const data = doc.data();
@@ -99,6 +99,8 @@ export const fetchWrongWordsFromFirestore = async (userId: string): Promise<Wron
         id: doc.id,
         word: data.word,
         phonetic: data.phonetic || '',
+        phoneticUs: data.phoneticUs || undefined,
+        phoneticUk: data.phoneticUk || undefined,
         chinese: data.chinese || '',
         exampleSentence: data.exampleSentence || '',
         exampleSentenceCn: data.exampleSentenceCn || '',
@@ -119,9 +121,9 @@ export const fetchWrongWordsFromFirestore = async (userId: string): Promise<Wron
 export const fetchMasteredWordsFromFirestore = async (userId: string): Promise<MasteredWordItem[]> => {
   if (!userId) return [];
   try {
-    const { db, collection, query, orderBy, getDocs } = await getStore();
+    const { db, collection, query, orderBy, getDocsFromServer } = await getStore();
     const q = query(collection(db, 'users', userId, 'masteredWords'), orderBy('masteredAt', 'desc'));
-    const querySnapshot = await getDocs(q);
+    const querySnapshot = await getDocsFromServer(q);
     const words: MasteredWordItem[] = [];
     querySnapshot.forEach((doc) => {
       const data = doc.data();
@@ -129,6 +131,8 @@ export const fetchMasteredWordsFromFirestore = async (userId: string): Promise<M
         id: doc.id,
         word: data.word,
         phonetic: data.phonetic || '',
+        phoneticUs: data.phoneticUs || undefined,
+        phoneticUk: data.phoneticUk || undefined,
         chinese: data.chinese || '',
         exampleSentence: data.exampleSentence || '',
         exampleSentenceCn: data.exampleSentenceCn || '',

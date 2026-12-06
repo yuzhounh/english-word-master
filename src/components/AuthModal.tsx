@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { LoaderCircle, LogIn, X, ShieldCheck, Cloud } from 'lucide-react';
 import { Button } from './ui/Button';
+import { ModalDialog } from './ui/ModalDialog';
 import { useI18n } from '../i18n';
 
 interface AuthModalProps {
@@ -49,19 +50,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/50 dark:bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-      <div 
-        className="bg-white dark:bg-slate-800 rounded-2xl max-w-md w-full max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain p-6 sm:p-8 shadow-elevated relative border border-slate-200/80 dark:border-slate-700 space-y-6"
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('登录账号')}
-        onClick={(e) => e.stopPropagation()}
-      >
+    <ModalDialog label={t('登录账号')} onDismiss={() => { if (!isSigningIn) onClose(); }}
+      className="bg-white dark:bg-slate-800 rounded-2xl max-w-md w-[calc(100%-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto p-6 sm:p-8 shadow-elevated border border-slate-200/80 dark:border-slate-700 space-y-6">
         <button
           onClick={onClose}
           aria-label={t('关闭登录窗口')}
           disabled={isSigningIn}
-          className="absolute top-4 right-4 w-9 h-9 rounded-full border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-800 flex items-center justify-center text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 shadow-xs hover:border-brand-500 transition-colors cursor-pointer"
+          className="absolute top-4 right-4 w-10 h-10 rounded-full border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-800 flex items-center justify-center text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 shadow-xs hover:border-brand-500 transition-colors cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
@@ -111,7 +106,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             {t('暂不登录，以游客身份体验 (使用本地存储)')}
           </button>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };

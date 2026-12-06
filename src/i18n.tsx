@@ -42,8 +42,10 @@ const DICT: Record<string, string> = {
     'When “Remember last used book” is on, startup opens the most recently used notebook; when off, it opens the default one. Startup goes straight into a new quiz for that notebook.',
   '例如：默认词本为大学四级，最近使用大学六级。开关为“开”时启动打开大学六级，为“关”时打开大学四级。':
     'Example: default is CET-4 and most recent is CET-6. With the switch On, startup opens CET-6; with Off, it opens CET-4.',
-  '浏览词本时，右下角“列表＋勾选”按钮与菜单“单词测试”都测试当前词本；空词本暂不可测试。新建词本在菜单内操作。所选词测试重启后恢复整本；官方词库的词书需要联网重新加载。':
-    'While browsing a notebook, both the bottom-right “list + check” button and the menu “Quiz” test the current notebook; empty notebooks cannot be quizzed. Create notebooks from the menu. A selected-word quiz reverts to the whole book after restart; official library books need a network reload.',
+  '浏览词本时，右下角“列表＋勾选”按钮与菜单“单词测试”都测试当前词本；空词本暂不可测试。新建词本在菜单内操作。菜单中的“继续本轮测试”可以回到进行中的测验。':
+    'The floating quiz button and Quiz menu item start a quiz for the current non-empty notebook. To return to a quiz in progress, choose Resume current quiz.',
+  '重开应用会开始新一轮。断网时可重开已缓存的官方词书，也可使用内置四级词集。':
+    'Reopening the app starts a new round. Offline, you can reopen a cached library book or use the built-in CET-4 vocabulary.',
   '默认或上次使用的词本已删除时，启动打开“全量生词”。启动偏好分别保存在各设备。':
     'If the default or last-used notebook was deleted, startup opens “All wrong words”. Startup preferences are saved separately on each device.',
   // Navbar
@@ -91,6 +93,19 @@ const DICT: Record<string, string> = {
   // App.tsx shell
   '内置词集读取失败。': 'Failed to read built-in word sets.',
   '正在打开词本…': 'Opening notebook…',
+  '用内置词集继续': 'Continue with the built-in vocabulary',
+  '上次词本暂不可用，当前可练习大学四级。': 'The last book is unavailable. Continue with the CET-4 vocabulary.',
+  '正在读取其他内置词集…': 'Loading the other built-in books…',
+  '其他内置词集暂不可用。': 'The other built-in books are unavailable.',
+  '将本机游客记录导入当前账号': 'Import guest data into this account',
+  '已将本机游客记录导入当前账号。': 'Imported guest data into this account.',
+  '学习记录暂未保存到本机，请检查设备可用空间。': 'Learning records could not be saved locally. Check available storage.',
+  '本机词本暂时无法读取，请重新打开应用。': 'Local notebooks could not be loaded. Reopen the app to retry.',
+  '词本设置暂未保存到本机，请检查设备可用空间。': 'Notebook settings could not be saved. Check available storage.',
+  '暂时无法访问官方词库，请稍后重试。': 'The official library is unavailable. Please try again shortly.',
+  '无法加载词库目录。': 'Could not load the library catalog.',
+  '词书暂时无法加载。请联网后重试。': 'The book is unavailable. Connect to the internet and try again.',
+  '无法加载词书。': 'Could not load the book.',
   '重试': 'Retry',
   '打开全量生词': 'Open all wrong words',
   '全量生词': 'All wrong words',
@@ -156,6 +171,15 @@ const DICT: Record<string, string> = {
   '包含所有在测试中攻克并标记为已掌握的单词': 'Includes all words conquered in quizzes and marked as mastered',
   '包含文章提取与测试答错的所有待掌握生词': 'Includes all words extracted from text and answered wrong in quizzes',
   '本轮 30 词测试完成！': 'This 30-word quiz is complete!',
+  '本轮 {n} 词测试结算': '{n}-word quiz results',
+  '已答 {answered} 题 · 跳过 {skipped} 题': '{answered} answered · {skipped} skipped',
+  '已答准确率': 'Accuracy on answered items',
+  '答错单词': 'Incorrect words',
+  '再测一轮': 'Start another round',
+  '继续下一词': 'Continue to next word',
+  '继续本轮测试': 'Resume current quiz',
+  '查看本轮结算': 'View round results',
+  '换一轮随机 {n} 词': 'Start a new round of {n} random words',
   '标记已掌握': 'Mark as mastered',
   '播放单词发音': 'Play word pronunciation',
   '播放发音（单词+例句）': 'Play pronunciation (word + example)',

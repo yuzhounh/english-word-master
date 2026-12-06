@@ -4,7 +4,7 @@ import { motion } from 'motion/react';
 import { SpeakerIcon } from './SpeakerIcon';
 import { WordWithSpeaker } from './ui/WordWithSpeaker';
 import { CheckCircle, XCircle, RefreshCw, Bookmark, Award, RotateCcw, BookOpen, ChevronLeft, ChevronRight } from 'lucide-react';
-import { WordItem, QuizQuestion, SpeechAccent } from '../types';
+import { WordItem, SpeechAccent } from '../types';
 import { PhoneticDisplay } from './ui/PhoneticDisplay';
 import { ProgressBar } from './ui/ProgressBar';
 import { Button } from './ui/Button';
@@ -12,9 +12,13 @@ import { Card } from './ui/Card';
 import { PageHeader } from './ui/PageHeader';
 import { speakEnglish, stopSpeech } from '../lib/speech';
 import { useCompactLayout } from '../hooks/useCompactLayout';
+import { createQuizRound, ROUND_SIZE, summarizeRound, type QuizRound } from '../lib/quizRound';
 
 interface QuizViewProps {
   wordPool: WordItem[];
+  round: QuizRound | null;
+  setRound: React.Dispatch<React.SetStateAction<QuizRound | null>>;
+  accountId: string | null;
   wordPoolName?: string;
   fallbackWordPool?: WordItem[];
   onRecordWrongWord: (word: WordItem) => void;
@@ -60,6 +64,9 @@ const DEFAULT_VOCABULARY: WordItem[] = [
 
 export const QuizView: React.FC<QuizViewProps> = ({
   wordPool,
+  round,
+  setRound,
+  accountId,
   wordPoolName = '词汇测试',
   fallbackWordPool = DEFAULT_VOCABULARY,
   onRecordWrongWord,
@@ -70,18 +77,21 @@ export const QuizView: React.FC<QuizViewProps> = ({
 }) => {
   const compactLayout = useCompactLayout();
   const { t } = useI18n();
-  const [questions, setQuestions] = useState<QuizQuestion[]>([]);
-  const [currentIndex, setCurrentIndex] = useState<number>(0);
-  const [userAnswers, setUserAnswers] = useState<Record<number, number>>({});
-  const [score, setScore] = useState<number>(0);
-  const [wrongInRound, setWrongInRound] = useState<WordItem[]>([]);
-  const [isFinished, setIsFinished] = useState<boolean>(false);
+  const currentRound = round?.pool === wordPool ? round : null;
+  const questions = currentRound?.questions ?? [];
+  const currentIndex = currentRound?.index ?? 0;
+  const userAnswers = currentRound?.answers ?? {};
+  const isFinished = currentRound?.finished ?? false;
+  const { correct: score, wrong: wrongInRound, skipped, answered, accuracy } = summarizeRound(questions, userAnswers);
   const progressAnchorRef = useRef<HTMLDivElement>(null);
+  const feedbackRef = useRef<HTMLDivElement>(null);
+  const revealFeedback = useRef(false);
+  const correctCountsKey = accountId ? `wordmaster_correct_counts:${accountId}` : 'wordmaster_correct_counts';
 
   // Correct answer count map (persisted in localStorage)
   const [correctCounts, setCorrectCounts] = useState<Record<string, number>>(() => {
     try {
-      const saved = localStorage.getItem('wordmaster_correct_counts');
+      const saved = localStorage.getItem(correctCountsKey);
       return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
@@ -90,11 +100,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
   useEffect(() => {
     try {
-      localStorage.setItem('wordmaster_correct_counts', JSON.stringify(correctCounts));
+      localStorage.setItem(correctCountsKey, JSON.stringify(correctCounts));
     } catch (e) {
       console.error('Failed to save correct counts:', e);
     }
-  }, [correctCounts]);
+  }, [correctCounts, correctCountsKey]);
 
   // Derive current question answer state
   const selectedOption = userAnswers[currentIndex] ?? null;
@@ -126,70 +136,16 @@ export const QuizView: React.FC<QuizViewProps> = ({
     });
   };
 
-  // Initialize or Restart Quiz (Randomly select 30 words)
   const initQuiz = () => {
-    const activePool = wordPool && wordPool.length > 0 ? wordPool : DEFAULT_VOCABULARY;
-    
-    // Shuffle and pick up to 30 words
-    const shuffled = [...activePool].sort(() => Math.random() - 0.5);
-    const selected30 = shuffled.slice(0, 30);
-
-    const quizQuestions: QuizQuestion[] = selected30.map((item) => {
-      // Create options if not available or build options
-      let options = item.options && item.options.length === 4 ? [...item.options] : [item.chinese];
-      
-      if (options.length < 4) {
-        // Collect distractors from other words
-        const distractors = (activePool.length >= 4 ? activePool : fallbackWordPool)
-          .filter(w => w.word !== item.word)
-          .map(w => w.chinese)
-          .sort(() => Math.random() - 0.5);
-        
-        for (const dist of distractors) {
-          if (!options.includes(dist)) {
-            options.push(dist);
-          }
-          if (options.length === 4) break;
-        }
-      }
-
-      // Shuffle options and remember correctIndex
-      options = options.sort(() => Math.random() - 0.5);
-      const correctIndex = options.indexOf(item.chinese);
-
-      return {
-        id: item.id || item.word.toLowerCase(),
-        word: item.word,
-        phonetic: item.phonetic || '',
-        phoneticUs: item.phoneticUs,
-        phoneticUk: item.phoneticUk,
-        chinese: item.chinese,
-        exampleSentence: item.exampleSentence || '',
-        exampleSentenceCn: item.exampleSentenceCn || '',
-        options,
-        correctIndex: correctIndex >= 0 ? correctIndex : 0
-      };
-    });
-
-    setQuestions(quizQuestions);
-    setCurrentIndex(0);
-    setUserAnswers({});
-    setScore(0);
-    setWrongInRound([]);
-    setIsFinished(false);
-
-    // Speak first word automatically after view renders and audio engine warms up (ONLY word before answering)
-    if (quizQuestions.length > 0) {
-      speakText(quizQuestions[0].word, 300);
-    }
+    const nextRound = createQuizRound(wordPool, fallbackWordPool);
+    setRound(nextRound);
+    if (nextRound.questions.length > 0) speakText(nextRound.questions[0].word, 300);
   };
 
   useEffect(() => {
-    initQuiz();
-    return () => {
-      void stopSpeech();
-    };
-  }, [wordPool]);
+    if (currentRound === null) initQuiz();
+  }, [wordPool, currentRound === null]);
+  useEffect(() => () => { void stopSpeech(); }, []);
 
   // Handle Answer Click
   const handleSelectOption = (index: number) => {
@@ -198,13 +154,14 @@ export const QuizView: React.FC<QuizViewProps> = ({
     const currentQ = questions[currentIndex];
     if (!currentQ) return;
 
-    setUserAnswers(prev => ({ ...prev, [currentIndex]: index }));
+    revealFeedback.current = compactLayout;
+    setRound(previous => previous?.pool === wordPool
+      ? { ...previous, answers: { ...previous.answers, [currentIndex]: index } } : previous);
 
     const isCorrect = index === currentQ.correctIndex;
     const wordId = (currentQ.id || currentQ.word).toLowerCase().trim();
 
     if (isCorrect) {
-      setScore(prev => prev + 1);
       const prevCount = correctCounts[wordId] || 0;
       const newCount = prevCount + 1;
       setCorrectCounts(prev => ({ ...prev, [wordId]: newCount }));
@@ -223,6 +180,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
         id: currentQ.id,
         word: currentQ.word,
         phonetic: currentQ.phonetic,
+        phoneticUs: currentQ.phoneticUs,
+        phoneticUk: currentQ.phoneticUk,
         chinese: currentQ.chinese,
         exampleSentence: currentQ.exampleSentence,
         exampleSentenceCn: currentQ.exampleSentenceCn,
@@ -230,12 +189,6 @@ export const QuizView: React.FC<QuizViewProps> = ({
       };
 
       onRecordWrongWord(wrongItem);
-      setWrongInRound(prev => {
-        if (prev.some(w => w.word.toLowerCase() === currentQ.word.toLowerCase())) {
-          return prev;
-        }
-        return [...prev, wrongItem];
-      });
     }
 
     // Automatically speak the word and example sentence upon selection!
@@ -247,7 +200,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
     e?.stopPropagation();
     if (currentIndex > 0) {
       const nextIdx = currentIndex - 1;
-      setCurrentIndex(nextIdx);
+      setRound(previous => previous?.pool === wordPool ? { ...previous, index: nextIdx } : previous);
       if (questions[nextIdx]) {
         if (userAnswers[nextIdx] !== undefined) {
           speakWord(questions[nextIdx].word, questions[nextIdx].exampleSentence);
@@ -262,7 +215,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
     e?.stopPropagation();
     if (currentIndex < questions.length - 1) {
       const nextIdx = currentIndex + 1;
-      setCurrentIndex(nextIdx);
+      setRound(previous => previous?.pool === wordPool ? { ...previous, index: nextIdx } : previous);
       if (questions[nextIdx]) {
         if (userAnswers[nextIdx] !== undefined) {
           speakWord(questions[nextIdx].word, questions[nextIdx].exampleSentence);
@@ -271,33 +224,46 @@ export const QuizView: React.FC<QuizViewProps> = ({
         }
       }
     } else {
-      setIsFinished(true);
+      setRound(previous => previous?.pool === wordPool ? { ...previous, finished: true } : previous);
     }
   };
 
   // Keyboard shortcut support (Left/Right arrow keys)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
+        (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable]')) ||
+        document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) {
         return;
       }
       if (isFinished) return;
 
       if (e.key === 'ArrowLeft') {
+        e.preventDefault();
         handlePrev();
       } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
         handleNext();
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentIndex, questions.length, isFinished, compactLayout]);
+  }, [currentIndex, questions, userAnswers, isFinished, speechAccent]);
 
   const currentQ = questions[currentIndex];
 
   useLayoutEffect(() => {
-    if (isFinished || questions.length === 0 || (!compactLayout && !window.matchMedia('(max-width: 639px)').matches)) return;
+    if (!isAnswered || !revealFeedback.current) return;
+    revealFeedback.current = false;
+    const feedback = feedbackRef.current;
+    if (feedback && feedback.getBoundingClientRect().bottom > window.innerHeight) {
+      feedback.scrollIntoView({ block: 'start' });
+    }
+  }, [isAnswered]);
+
+  useLayoutEffect(() => {
+    if (questions.length === 0 || (!compactLayout && !window.matchMedia('(max-width: 639px)').matches)) return;
 
     const frame = window.requestAnimationFrame(() => {
       if (compactLayout) {
@@ -317,7 +283,6 @@ export const QuizView: React.FC<QuizViewProps> = ({
   }, [currentIndex, questions.length, isFinished, compactLayout]);
 
   if (isFinished) {
-    const accuracy = questions.length > 0 ? Math.round((score / questions.length) * 100) : 0;
     return (
       <div className="quiz-container space-y-6">
         <Card padding="lg" className="text-center space-y-6 shadow-elevated">
@@ -326,21 +291,21 @@ export const QuizView: React.FC<QuizViewProps> = ({
           </div>
 
           <div>
-            <h2 className="text-2xl font-bold text-primary">本轮 30 词测试完成！</h2>
-            <p className="text-muted text-sm mt-1">坚持练习，词汇量稳步提升</p>
+            <h2 className="text-2xl font-bold text-primary">{t('本轮 {n} 词测试结算', { n: questions.length })}</h2>
+            <p className="text-muted text-sm mt-1">{t('已答 {answered} 题 · 跳过 {skipped} 题', { answered, skipped })}</p>
           </div>
 
           <div className="grid grid-cols-3 gap-3 surface-muted p-4 rounded-xl border border-slate-100 dark:border-slate-700">
             <div>
-              <div className="text-xs text-muted font-medium">答对单词</div>
-              <div className="text-xl font-bold text-emerald-600 dark:text-emerald-400">{score} / {questions.length}</div>
+              <div className="text-xs text-muted font-medium">{t('答对单词')}</div>
+              <div className="text-xl font-bold text-emerald-600 dark:text-emerald-400">{score}</div>
             </div>
             <div className="border-x border-slate-200 dark:border-slate-600">
-              <div className="text-xs text-muted font-medium">准确率</div>
-              <div className="text-xl font-bold text-brand-600 dark:text-brand-400">{accuracy}%</div>
+              <div className="text-xs text-muted font-medium">{t('已答准确率')}</div>
+              <div className="text-xl font-bold text-brand-600 dark:text-brand-400">{accuracy === null ? '—' : `${accuracy}%`}</div>
             </div>
             <div>
-              <div className="text-xs text-muted font-medium">进入生词本</div>
+              <div className="text-xs text-muted font-medium">{t('答错单词')}</div>
               <div className="text-xl font-bold text-rose-600 dark:text-rose-400">{wrongInRound.length}</div>
             </div>
           </div>
@@ -372,7 +337,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
             <Button variant="primary" size="lg" className="flex-1" onClick={initQuiz}>
               <RotateCcw className="w-4 h-4" />
-              <span>再测一轮 (随机30词)</span>
+              <span>{t('再测一轮')}</span>
             </Button>
             <Button variant="secondary" size="lg" className="flex-1" onClick={onGoToWrongWords}>
               <Bookmark className="w-4 h-4" />
@@ -531,15 +496,16 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
         {isAnswered && (
           <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
+            ref={feedbackRef}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
             className={`quiz-feedback w-full p-4 rounded-[var(--radius-card)] border text-sm leading-relaxed space-y-2 ${
             selectedOption === currentQ.correctIndex
               ? 'bg-emerald-50 dark:bg-emerald-900/30 border-emerald-200/90 dark:border-emerald-700/60 text-emerald-900 dark:text-emerald-100'
               : 'bg-rose-50 dark:bg-rose-900/30 border-rose-200/90 dark:border-rose-700/60 text-rose-900 dark:text-rose-100'
           }`}>
             <div className="quiz-feedback-heading font-semibold flex items-center gap-1.5">
-              <div className="min-w-0 flex-1 flex items-center gap-1.5">
+              <div className="min-w-0 flex-1 flex items-center gap-1.5" role="status">
               {selectedOption === currentQ.correctIndex ? (
                 <>
                   <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -598,6 +564,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 </button>}
               </div>
             )}
+            {compactLayout && (
+              <button type="button" onClick={handleNext}
+                className="min-h-10 w-full rounded-xl gradient-brand px-3 font-semibold text-white">
+                {currentIndex < questions.length - 1 ? t('继续下一词') : t('查看本轮结算')}
+              </button>
+            )}
           </motion.div>
         )}
       </Card>
@@ -610,8 +582,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
         </div>
         <button
           onClick={initQuiz}
-          title={t('换一轮随机30词')}
-          aria-label={t('换一轮随机30词')}
+          title={t('换一轮随机 {n} 词', { n: Math.min(ROUND_SIZE, wordPool.length) })}
+          aria-label={t('换一轮随机 {n} 词', { n: Math.min(ROUND_SIZE, wordPool.length) })}
           className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-muted hover:text-primary transition-colors cursor-pointer"
         >
           <RefreshCw className="w-4 h-4" />

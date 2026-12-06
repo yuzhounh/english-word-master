@@ -62,8 +62,8 @@ const selected = Object.fromEntries(wordIds.map(id => {
   return [id, entry];
 }));
 const payload = JSON.stringify({ version: 1, defaultBook: 'offline-cet4', books, dictionary: selected });
-// AAPT transparently renames .gz assets; .bin preserves the compressed bytes/path.
-const output = path.join(root, 'public/offline/vocabulary.bin');
+// Vite emits two .bin assets from this shared source for the web and the APK.
+const output = path.join(root, 'data/offline/vocabulary.bin');
 fs.mkdirSync(path.dirname(output), { recursive: true });
 fs.writeFileSync(output, zlib.gzipSync(payload, { level: 9 }));
 console.log(JSON.stringify({ books: books.map(book => ({ name: book.name, count: book.wordIds.length })), uniqueWords: wordIds.length, textBytes: Buffer.byteLength(payload), compressedBytes: fs.statSync(output).size }, null, 2));

@@ -272,12 +272,13 @@
 .compact-layout .quiz-option > span:first-child { width: 24px; height: 24px; }
 .compact-layout .quiz-option p { font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
 .compact-layout main .quiz-feedback { padding: 10px 12px; font-size: 12.5px; }
+.compact-layout .quiz-feedback { scroll-margin-top: calc(68px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))); }
 .compact-layout .quiz-feedback-heading { gap: 8px; }
 .compact-layout .quiz-example-speaker { display: inline-flex; align-items: center; justify-content: center; }
 .compact-layout .quiz-example { display: block; padding-top: 8px; }
-.compact-layout .quiz-example > div { width: 100%; font-size: 10.5px; overflow-wrap: anywhere; }
+.compact-layout .quiz-example > div { width: 100%; font-size: 0.95rem; overflow-wrap: anywhere; }
 .compact-layout .quiz-example > div > div { line-height: 1.4; }
-.compact-layout .quiz-example .quiz-example-translation { font-size: 10px; }
+.compact-layout .quiz-example .quiz-example-translation { font-size: 0.875rem; }
 .compact-layout .word-card { padding: 9px 10px; }
 .compact-layout .word-card-word { font-size: 20px; line-height: 1.2; }
 .compact-layout .word-card-meaning { font-size: 13px; line-height: 1.45; padding: 0; overflow-wrap: anywhere; }
@@ -544,11 +545,20 @@ html.compact-layout .m-popup button:active { background: var(--m-ripple); }
 html.compact-layout .m-popup button.is-danger { color: var(--m-danger); }
 
 /* ===== Full-screen menu ===== */
+.app-dialog { color: inherit; }
+.app-dialog:modal { overscroll-behavior: contain; }
+.app-dialog::backdrop { overflow: hidden; overscroll-behavior: contain; background: rgb(15 23 42 / 50%); backdrop-filter: blur(2px); }
+.navbar-drawer:modal { margin: 0 0 0 auto; max-height: none; }
+@media (max-width: 639px) {
+  .book-action-dialog:modal { margin-block: auto 12px; }
+}
 .m-page {
-  position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; color: var(--m-text);
+  position: fixed; inset: 0; margin: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+  flex-direction: column; color: var(--m-text);
   background-color: var(--m-bg); background-image: var(--m-page);
   padding-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
 }
+.m-page[open] { display: flex; }
 .android-app .m-page { padding-top: 0; }
 .m-page-bar { display: flex; align-items: center; justify-content: space-between; height: 60px; padding: 0 4px 0 16px; flex: none; }
 .m-page-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 0 16px calc(24px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))); }
@@ -607,7 +617,7 @@ html.compact-layout main.m-panel .library-books-grid svg { width: 22px; height: 
 html.compact-layout .library-node-title { font-size: 15px; color: var(--m-text); }
 html.compact-layout .library-node-count { font-size: 12px; color: var(--m-muted); }
 .m-book-bar { display: flex; align-items: center; justify-content: space-between; padding: 4px 12px 8px; font-size: 12px; color: var(--m-muted); }
-html.compact-layout .m-book-bar button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; height: 36px; padding: 0 14px; border: 0; border-radius: 14px; background: var(--m-tint); color: var(--m-blue); font-size: 13px; font-weight: 600; }
+html.compact-layout .m-book-bar button { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; min-width: 40px; padding: 0 14px; border: 0; border-radius: 14px; background: var(--m-tint); color: var(--m-blue); font-size: 13px; font-weight: 600; }
 html.compact-layout .m-book-bar button:disabled { opacity: 0.5; }
 .m-source-link { display: block; padding: 16px; text-align: center; font-size: 12px; color: var(--m-muted); }
 

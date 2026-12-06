@@ -3,13 +3,14 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {readFileSync} from 'fs';
+import {offlineAssets} from './scripts/offline-assets.mjs';
 
 const appVersion = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8')).version as string;
 
 export default defineConfig(() => {
   return {
     define: { __APP_VERSION__: JSON.stringify(appVersion) },
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), offlineAssets()],
     build: {
       rollupOptions: {
         output: {

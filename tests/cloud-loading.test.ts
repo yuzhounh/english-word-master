@@ -35,7 +35,7 @@ async function fixture() {
       if (globalThis.switchAccountOnStoreLoad) globalThis.testAuth.currentUser={uid:'B'};
       export const getFirestore=()=>({}), doc=(_db,...path)=>path.join('/'), collection=()=>({}),
         query=()=>({}), orderBy=()=>({});
-      export const getDocs=async()=>{globalThis.reads++;return {forEach(){}};};
+      export const getDocsFromServer=async()=>{globalThis.reads++;return {forEach(){}};};
       export const runTransaction=async(_db,callback)=>callback({
         get:async path=>({exists:()=>globalThis.documents.has(path),data:()=>globalThis.documents.get(path)}),
         set:(path,data)=>globalThis.documents.set(path,data),delete:path=>globalThis.documents.delete(path)

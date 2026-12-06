@@ -28,6 +28,23 @@ function fixture() {
     set fail(value: boolean) { fail = value; }, set loseAcknowledgement(value: boolean) { loseAcknowledgement = value; } };
 }
 
+test('guest import cannot overwrite existing status, and an explicit status move remains atomic', async () => {
+  const { apply, documents } = fixture();
+  documents.set('A/masteredWords/known', { word: 'known', masteredAt: 10 });
+  documents.set('A/wrongWords/to-master', { word: 'to-master', errorCount: 3 });
+  await apply('A', [
+    { id: 'guest-import', kind: 'wrong', createdAt: 20, word: { word: 'known', errorCount: 2, copyIfMissing: true } },
+    { id: 'other-copy', kind: 'mastered', createdAt: 20, word: { word: 'to-master', copyIfMissing: true } },
+    { id: 'new', kind: 'wrong', createdAt: 20, word: { word: 'new', errorCount: 2, copyIfMissing: true } },
+  ]);
+  assert.equal(documents.has('A/wrongWords/known'), false);
+  assert.equal(documents.has('A/masteredWords/to-master'), false);
+  assert.equal(documents.get('A/wrongWords/new')?.errorCount, 2);
+  await apply('A', [{ id: 'move', kind: 'mastered', createdAt: 30, word: { word: 'to-master' } }]);
+  assert.equal(documents.has('A/wrongWords/to-master'), false);
+  assert.equal(documents.has('A/masteredWords/to-master'), true);
+});
+
 test('failed move retains both the original cloud state and a durable operation; reload can retry', async () => {
   const backend = fixture(); backend.fail = true;
   backend.documents.set('A/wrongWords/example', { word: 'example', errorCount: 3 });
@@ -164,7 +181,7 @@ test('real cloud read helpers distinguish an empty collection from a read failur
   let fail = true;
   const context = vm.createContext({ console: { error() {} },
     getStore: async () => ({ db: {}, collection: () => ({}), query: () => ({}), orderBy: () => ({}),
-      getDocs: async () => { if (fail) throw Error('offline'); return { forEach() {} }; },
+      getDocsFromServer: async () => { if (fail) throw Error('offline'); return { forEach() {} }; },
     }),
   });
   vm.runInContext(ts.transpileModule((wrong + mastered).replace(/\bexport /g, '') + '\nglobalThis.helpers = [fetchWrongWordsFromFirestore, fetchMasteredWordsFromFirestore];', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);

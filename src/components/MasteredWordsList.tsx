@@ -26,6 +26,7 @@ import { AiClientError } from '../lib/aiApi';
 import { useBookLongPress } from '../hooks/useBookLongPress';
 import { useBackHandler } from '../hooks/useBackHandler';
 import { BookActionMenu } from './ui/BookActionMenu';
+import { ModalDialog } from './ui/ModalDialog';
 import { DefaultBookBadge, useNotebookPreferences } from './NotebookPreferences';
 import { SortMenu } from './ui/SortMenu';
 import { useCompactLayout } from '../hooks/useCompactLayout';
@@ -755,8 +756,8 @@ export const MasteredWordsList: React.FC<MasteredWordsListProps> = ({
 
       {/* Import Modal */}
       {isImportModalOpen && (
-        <div className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="surface-card rounded-2xl max-w-xl w-full p-6 shadow-elevated space-y-5 animate-in fade-in zoom-in-95 max-h-[90vh] flex flex-col">
+        <ModalDialog label="批量导入到熟词本" onDismiss={() => { if (!isEnriching) { setIsImportModalOpen(false); resetImportModal(); } }}
+          className="surface-card rounded-2xl max-w-xl w-[calc(100%-2rem)] p-6 shadow-elevated space-y-5 max-h-[90dvh] open:flex flex-col">
             
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-700/80">
@@ -868,8 +869,7 @@ discover`}
               </button>
             </div>
 
-          </div>
-        </div>
+        </ModalDialog>
       )}
 
     </div>

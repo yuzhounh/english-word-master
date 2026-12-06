@@ -9,6 +9,7 @@ import { UserProfile, SpeechAccent } from '../../types';
 import { DefaultBookBadge, StartupSettings } from '../NotebookPreferences';
 import { useCurrentBookQuiz } from './chrome';
 import { useI18n } from '../../i18n';
+import { ModalDialog } from '../ui/ModalDialog';
 
 export interface MenuList { id: string; name: string; count: number }
 
@@ -18,6 +19,7 @@ interface MobileMenuProps {
   lists: MenuList[];
   onClose: () => void;
   onOpenView: (key: string) => void;
+  canResumeQuiz: boolean;
   /** Opens the import / export / test / delete menu of a notebook after switching to it. */
   onManage: (key: string) => void;
   onCreateList: () => void;
@@ -28,6 +30,7 @@ interface MobileMenuProps {
   user: UserProfile | null;
   onLogin: () => void;
   onLogout: () => void;
+  onImportGuest?: () => void;
   sync: { text: string | null; busy: boolean; onRetry: () => void };
   version: string;
 }
@@ -73,8 +76,8 @@ const GroupHeader: React.FC<{ icon: LucideIcon; label: string; detail?: string; 
 
 /** Full-screen page holding every view and the few global settings (design system section 3). */
 export const MobileMenu: React.FC<MobileMenuProps> = ({
-  activeKey, counts, lists, onClose, onOpenView, onManage, onCreateList, isDark, onToggleTheme,
-  speechAccent, onToggleSpeechAccent, user, onLogin, onLogout, sync, version,
+  activeKey, counts, lists, onClose, onOpenView, canResumeQuiz, onManage, onCreateList, isDark, onToggleTheme,
+  speechAccent, onToggleSpeechAccent, user, onLogin, onLogout, onImportGuest, sync, version,
 }) => {
   const signedIn = !!user && !user.isGuest;
   const currentQuiz = useCurrentBookQuiz();
@@ -88,7 +91,7 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
   const open = (key: string) => () => onOpenView(key);
   const manage = (key: string) => () => onManage(key);
   return (
-    <div className="m-page" role="dialog" aria-modal="true" aria-label={t('词库与设置')}>
+    <ModalDialog className="m-page" label={t('词库与设置')} onDismiss={onClose}>
       <div className="m-page-bar">
         <h2 className="m-title">{t('词库与设置')}</h2>
         <button type="button" className="m-icon-btn" aria-label={t('关闭菜单')} onClick={onClose}>
@@ -97,6 +100,9 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
       </div>
       <div className="m-page-body">
         <section className="m-section">
+          {canResumeQuiz && activeKey !== 'quiz' && (
+            <NavRow icon={ListChecks} label={t('继续本轮测试')} onClick={open('quiz')} />
+          )}
           <NavRow icon={ListChecks} label={t('单词测试')} active={activeKey === 'quiz'} busy={currentQuiz?.disabled} onClick={testCurrentBook} />
           <NavRow icon={Library} label={t('官方词库')} detail={counts.library ? t('{n} 本', { n: counts.library }) : undefined}
             active={activeKey === 'library'} onClick={open('library')} />
@@ -147,6 +153,10 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
           ) : (
             <NavRow icon={LogIn} label={t('登录 Google 账号')} onClick={onLogin} />
           )}
+          {signedIn && onImportGuest && (
+            <NavRow icon={FileText} label={t('将本机游客记录导入当前账号')}
+              onClick={() => { onClose(); onImportGuest(); }} />
+          )}
         </section>
 
         <section className="m-section"><StartupSettings /></section>
@@ -155,6 +165,6 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
           <div>WordMaster {version}</div>
         </footer>
       </div>
-    </div>
+    </ModalDialog>
   );
 };

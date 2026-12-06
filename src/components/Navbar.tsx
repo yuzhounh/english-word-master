@@ -1,6 +1,6 @@
 import React from 'react';
 import { BookOpen, Globe, Layers, Notebook, LogIn, LogOut, Volume2, Menu, X, Moon, Sun, User, SlidersHorizontal, AudioLines } from 'lucide-react';
-import { createPortal } from 'react-dom';
+import { ModalDialog } from './ui/ModalDialog';
 import { UserProfile, SpeechAccent } from '../types';
 import { AppTab } from '../types/navigation';
 import { useClickOutside } from '../hooks/useClickOutside';
@@ -15,6 +15,7 @@ interface NavbarProps {
   user: UserProfile | null;
   onOpenAuthModal: () => void;
   onLogout: () => void;
+  onImportGuest?: () => void;
   speechAccent: SpeechAccent;
   onToggleSpeechAccent: () => void;
   isDark: boolean;
@@ -33,6 +34,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   user,
   onOpenAuthModal,
   onLogout,
+  onImportGuest,
   speechAccent,
   onToggleSpeechAccent,
   isDark,
@@ -44,12 +46,23 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [isMobileMenuOpen, setIsMobileMenuOpen] = React.useState<boolean>(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = React.useState<boolean>(false);
   const userMenuRef = React.useRef<HTMLDivElement>(null);
+  const avatarButton = React.useRef<HTMLButtonElement>(null);
+  const [drawerWidth, setDrawerWidth] = React.useState(() => window.matchMedia('(max-width: 1023px)').matches);
   const [isToolbarVisible, setIsToolbarVisible] = React.useState(false);
   useBackHandler(() => {
     if (isMobileMenuOpen) { setIsMobileMenuOpen(false); return true; }
     if (isUserMenuOpen) { setIsUserMenuOpen(false); return true; }
     return false;
   }, 10);
+  React.useEffect(() => {
+    const query = window.matchMedia('(max-width: 1023px)');
+    const onResize = () => {
+      setDrawerWidth(query.matches);
+      if (!query.matches) setIsMobileMenuOpen(false);
+    };
+    query.addEventListener('change', onResize);
+    return () => query.removeEventListener('change', onResize);
+  }, []);
 
   React.useLayoutEffect(() => {
     if (!compactLayout) return;
@@ -200,6 +213,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <StartupSettings desktop />
           <div className="relative" ref={userMenuRef}>
             <button
+              ref={avatarButton}
               type="button"
               onClick={() => setIsUserMenuOpen(prev => !prev)}
               className="flex items-center justify-center p-0.5 rounded-full hover:ring-2 hover:ring-brand-500/50 dark:hover:ring-brand-400/50 focus-ring transition-all cursor-pointer"
@@ -317,6 +331,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      avatarButton.current?.focus();
                       setIsUserMenuOpen(false);
                       window.dispatchEvent(new CustomEvent('wordmaster:open-voice'));
                     }}
@@ -332,6 +347,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      avatarButton.current?.focus();
                       setIsUserMenuOpen(false);
                       window.dispatchEvent(new CustomEvent('wordmaster:open-help'));
                     }}
@@ -346,6 +362,12 @@ export const Navbar: React.FC<NavbarProps> = ({
 
                 {/* 3. Actions: Login / Logout */}
                 <div className="p-1">
+                  {onImportGuest && (
+                    <button type="button" onClick={() => { setIsUserMenuOpen(false); onImportGuest(); }}
+                      className="w-full min-h-10 rounded-xl px-3 py-2 text-left text-xs font-semibold text-brand-600 hover:bg-slate-100 dark:text-brand-400 dark:hover:bg-slate-700">
+                      {t('将本机游客记录导入当前账号')}
+                    </button>
+                  )}
                   {user && !user.isGuest ? (
                     <button
                       type="button"
@@ -362,6 +384,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        avatarButton.current?.focus();
                         setIsUserMenuOpen(false);
                         onOpenAuthModal();
                       }}
@@ -392,15 +415,9 @@ export const Navbar: React.FC<NavbarProps> = ({
       </div>
 
       {/* Mobile Drawer (min(72vw, 248px), Right-Aligned, 72px Header) */}
-      {isMobileMenuOpen && createPortal(
-        <div className="lg:hidden fixed inset-0 z-[1000] flex justify-end">
-          <div className="fixed inset-0 bg-black/45 backdrop-blur-xs cursor-pointer" onClick={() => setIsMobileMenuOpen(false)} />
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={t('导航菜单')}
-            className="relative w-[min(72vw,248px)] h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 rounded-l-2xl shadow-elevated z-10 flex flex-col justify-between overflow-hidden animate-in slide-in-from-right duration-200"
-          >
+      {isMobileMenuOpen && drawerWidth && (
+        <ModalDialog label={t('导航菜单')} onDismiss={() => setIsMobileMenuOpen(false)} dismissOnBackdrop
+          className="navbar-drawer w-[min(72vw,248px)] h-dvh bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 rounded-l-2xl shadow-elevated open:flex flex-col justify-between overflow-hidden">
             {/* Match the main navbar's safe area and button center. */}
             <div className="app-navbar-safe-area border-b border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
             <div className="flex items-center justify-between px-4 h-14 sm:h-16">
@@ -521,9 +538,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 )}
               </div>
             </div>
-          </div>
-        </div>,
-        document.body
+        </ModalDialog>
       )}
     </header>
   );

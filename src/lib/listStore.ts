@@ -13,11 +13,11 @@ export interface ListDatabase {
  * IndexedDB failed; both are newer than the database, so loading moves it in. Without IndexedDB,
  * localStorage remains the store.
  */
-export function createListStore(database: ListDatabase | null, local: Local) {
+export function createListStore(database: ListDatabase | null, local: Local, fallbackKey = LEGACY_LISTS_KEY) {
   let useDatabase = !!database;
   let saving: Promise<void> = Promise.resolve();
   const readLocal = (): WordListGroup[] | null => {
-    const raw = local.getItem(LEGACY_LISTS_KEY);
+    const raw = local.getItem(fallbackKey);
     if (raw === null) return null;
     try { const value = JSON.parse(raw); return Array.isArray(value) ? value : null; }
     catch { return null; } // Keep an unreadable copy in place rather than deleting it.
@@ -29,7 +29,7 @@ export function createListStore(database: ListDatabase | null, local: Local) {
         const legacy = readLocal();
         if (legacy) {
           await database.put(legacy);
-          local.removeItem(LEGACY_LISTS_KEY);
+          local.removeItem(fallbackKey);
           return legacy;
         }
         return (await database.get()) ?? [];
@@ -46,14 +46,14 @@ export function createListStore(database: ListDatabase | null, local: Local) {
           try { await database.put(lists); return; }
           catch (error) { console.error('词本保存到数据库失败，改用本地存储', error); useDatabase = false; }
         }
-        local.setItem(LEGACY_LISTS_KEY, JSON.stringify(lists));
+        local.setItem(fallbackKey, JSON.stringify(lists));
       }).catch(error => console.error('词本保存失败', error));
       return saving;
     },
   };
 }
 
-export function openListDatabase(): ListDatabase | null {
+export function openListDatabase(key = 'customLists'): ListDatabase | null {
   if (typeof indexedDB === 'undefined') return null;
   let opening: Promise<IDBDatabase> | null = null;
   const open = () => opening ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -70,7 +70,7 @@ export function openListDatabase(): ListDatabase | null {
       transaction.onerror = transaction.onabort = () => reject(transaction.error ?? request.error);
     }));
   return {
-    get: () => run<WordListGroup[] | undefined>('readonly', store => store.get('customLists')),
-    put: lists => run('readwrite', store => store.put(lists, 'customLists')).then(() => undefined),
+    get: () => run<WordListGroup[] | undefined>('readonly', store => store.get(key)),
+    put: lists => run('readwrite', store => store.put(lists, key)).then(() => undefined),
   };
 }

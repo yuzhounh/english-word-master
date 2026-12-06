@@ -12,7 +12,8 @@ if (typeof window !== 'undefined') {
     return false;
   };
   window.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && window.wordmasterHandleBack?.()) event.preventDefault();
+    if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog[open]') &&
+      window.wordmasterHandleBack?.()) event.preventDefault();
   });
 }
 

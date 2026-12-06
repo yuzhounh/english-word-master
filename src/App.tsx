@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import type { User } from 'firebase/auth';
 import { Navbar } from './components/Navbar';
 import { QuizView } from './components/QuizView';
 import { NotebookView } from './components/NotebookView';
@@ -12,16 +11,19 @@ import { MobileMenu } from './components/mobile/MobileMenu';
 import { AuthModal } from './components/AuthModal';
 import { NotebookPreferencesProvider, useNotebookPreferences } from './components/NotebookPreferences';
 import { useI18n } from './i18n';
-import { resolveLocalBook } from './lib/startupPreferences';
-import { getApiUrl } from './lib/apiConfig';
+import { DEFAULT_BOOK_KEY, resolveLocalBook } from './lib/startupPreferences';
+import { loadLibraryBook } from './lib/wordLibrary';
 import { useAppVersion } from './lib/appVersion';
 import { WordItem, WrongWordItem, MasteredWordItem, UserProfile, SpeechAccent, WordListGroup } from './types';
 import { AppTab, NotebookSubTab, NotebookCommand } from './types/navigation';
 import { useTheme } from './hooks/useTheme';
 import { useCompactLayout } from './hooks/useCompactLayout';
-import { loadOfflineVocabulary } from './lib/offlineVocabulary';
+import { loadDefaultVocabulary, loadOfflineVocabulary } from './lib/offlineVocabulary';
+import { isAndroidApp } from './lib/nativeLayout';
+import type { QuizRound } from './lib/quizRound';
 import { exclusiveDeletedWordIds } from './lib/notebookDeletion';
-import { createListStore, openListDatabase } from './lib/listStore';
+import { createListStore, LEGACY_LISTS_KEY, openListDatabase } from './lib/listStore';
+import { accountKey, guestLearningToImport, mergeCloudRecords, readLearningRecords, saveLearningRecords, type LearningRecords } from './lib/learningRecords';
 import { useBackHandler } from './hooks/useBackHandler';
 import {
   currentFirebaseUser,
@@ -36,24 +38,81 @@ import {
   removeMasteredWordFromFirestore,
   moveWordToMasteredInFirestore, moveWordToWrongInFirestore,
   subscribeLearningSync, setLearningSyncUser, retryLearningSync, reportLearningReadError,
-  confirmedLearningChanges, clearConfirmedLearningChanges
+  clearConfirmedLearningChanges,
 } from './lib/cloud';
 import type { LearningSyncState, LearningWord } from './lib/learningSync';
 
-const LOCAL_STORAGE_WRONG_WORDS_KEY = 'wordmaster_wrong_words_v1';
-const LOCAL_STORAGE_MASTERED_WORDS_KEY = 'wordmaster_mastered_words_v1';
 const LOCAL_STORAGE_SPEECH_ACCENT_KEY = 'wordmaster_speech_accent_v1';
 const DELETED_LISTS_KEY = 'wordmaster_deleted_lists_v1';
-const listStore = createListStore(openListDatabase(), localStorage);
+const guestListStore = createListStore(openListDatabase(), localStorage);
+let serviceWorkerRegistration: Promise<ServiceWorkerRegistration> | undefined;
 
-export default function App() {
-  return <NotebookPreferencesProvider><AppContent /></NotebookPreferencesProvider>;
+function combineWordLists(builtIn: WordListGroup[], custom: WordListGroup[], deleted: string[]) {
+  const builtInIds = new Set(builtIn.map(list => list.id));
+  return builtIn.filter(list => !deleted.includes(list.id)).map(list => {
+    const extra = custom.find(item => item.id === list.id);
+    if (!extra) return list;
+    const merged = new Map(list.words.map(word => [word.id, word]));
+    extra.words.forEach(word => merged.set(word.id, word));
+    return { ...list, words: [...merged.values()], wordCount: Math.max(list.wordCount, merged.size) };
+  }).concat(custom.filter(list => !builtInIds.has(list.id)));
 }
 
-function AppContent() {
+export default function App() {
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [authRedirectError, setAuthRedirectError] = useState('');
+  useEffect(() => {
+    let cancelled = false;
+    let unsubscribe: (() => void) | undefined;
+    let starting = false;
+    const start = async () => {
+      if (cancelled || unsubscribe || starting) return;
+      starting = true;
+      try {
+        const client = await loadFirebaseAuth();
+        if (cancelled) return;
+        void client.completeGoogleRedirectSignIn().catch(error => {
+          if (!cancelled) setAuthRedirectError(error?.message || 'Google 登录未完成，请重新尝试。');
+        });
+        unsubscribe = client.onAuthStateChanged(client.auth, firebaseUser => {
+          if (cancelled) return;
+          setLearningSyncUser(firebaseUser?.uid ?? null);
+          setUser(firebaseUser ? {
+            uid: firebaseUser.uid, email: firebaseUser.email, displayName: firebaseUser.displayName, photoURL: firebaseUser.photoURL,
+          } : null);
+        });
+      } catch (error) {
+        if (!cancelled) console.error('Authentication initialization failed:', error);
+      } finally { starting = false; }
+    };
+    void start();
+    window.addEventListener('online', start);
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+      window.removeEventListener('online', start);
+      setLearningSyncUser(null);
+    };
+  }, []);
+
+  const accountId = user?.uid ?? null;
+  return <NotebookPreferencesProvider key={accountId ?? ''} accountId={accountId}>
+    <AppContent user={user} authRedirectError={authRedirectError} clearAuthError={() => setAuthRedirectError('')} />
+  </NotebookPreferencesProvider>;
+}
+
+function AppContent({ user, authRedirectError, clearAuthError }: {
+  user: UserProfile | null;
+  authRedirectError: string;
+  clearAuthError: () => void;
+}) {
+  const accountId = user?.uid ?? null;
+  const [listStore] = useState(() => accountId
+    ? createListStore(openListDatabase(accountKey('customLists', accountId)), localStorage, accountKey(LEGACY_LISTS_KEY, accountId))
+    : guestListStore);
   const { initialVisit, ready: startupReady, finishStartup, recordVisit, setQuizSource, recordCurrentQuiz, forgetBook, defaultKey } = useNotebookPreferences();
-  const [startupError, setStartupError] = useState('');
-  const [startupAttempt, setStartupAttempt] = useState(0);
+  const [usingOfflineFallback, setUsingOfflineFallback] = useState(false);
+  const startupCancelled = React.useRef(false);
   const [initialLibraryBook, setInitialLibraryBook] = useState<{ name: string; path: string } | null>(null);
   const compactLayout = useCompactLayout();
   React.useLayoutEffect(() => { document.documentElement.classList.toggle('compact-layout', compactLayout); }, [compactLayout]);
@@ -69,26 +128,29 @@ function AppContent() {
   const [speechAccent, setSpeechAccent] = useState<SpeechAccent>(() => {
     return (localStorage.getItem(LOCAL_STORAGE_SPEECH_ACCENT_KEY) as SpeechAccent) || 'en-US';
   });
-  const [user, setUser] = useState<UserProfile | null>(null);
   const { t } = useI18n();
   const [learningSyncState, setLearningSyncState] = useState<LearningSyncState>({ pending: 0, busy: false, error: null, durable: true });
-  const authGeneration = React.useRef(0);
-  const refreshLearning = React.useRef<(user: User | null) => Promise<void>>(async () => {});
+  const [recordNotice, setRecordNotice] = useState('');
+  const refreshLearning = React.useRef<() => Promise<void>>(async () => {});
+  const learningRevision = React.useRef(0);
   useEffect(() => subscribeLearningSync(setLearningSyncState), []);
-  const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
-  useBackHandler(() => { if (!isAuthModalOpen) return false; setIsAuthModalOpen(false); return true; }, 30);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(!!authRedirectError);
+  useEffect(() => { if (authRedirectError) setIsAuthModalOpen(true); }, [authRedirectError]);
   useBackHandler(() => { if (activeTab === 'quiz') return false; setActiveTab('quiz'); return true; }, -10);
-  const [authRedirectError, setAuthRedirectError] = useState('');
   const [quizPool, setQuizPool] = useState<WordItem[]>([]);
   const [quizPoolName, setQuizPoolName] = useState('大学四级');
-  useEffect(() => { if (startupReady && activeTab === 'quiz') recordCurrentQuiz(); }, [activeTab, startupReady, recordCurrentQuiz]);
+  const [quizRound, setQuizRound] = useState<QuizRound | null>(null);
+  useEffect(() => {
+    if (startupReady && activeTab === 'quiz' && !usingOfflineFallback) recordCurrentQuiz();
+  }, [activeTab, startupReady, usingOfflineFallback, recordCurrentQuiz]);
   const [defaultQuizWords, setDefaultQuizWords] = useState<WordItem[]>([]);
   const [builtInLists, setBuiltInLists] = useState<WordListGroup[]>([]);
   const [offlineStatus, setOfflineStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [remainingStatus, setRemainingStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const loadBuiltIns = async () => {
     setOfflineStatus('loading');
     try {
-      const { lists, defaultWords } = await loadOfflineVocabulary();
+      const { lists, defaultWords } = await loadDefaultVocabulary();
       setBuiltInLists(lists);
       setDefaultQuizWords(defaultWords);
       setQuizPool(current => current.length ? current : defaultWords);
@@ -99,6 +161,32 @@ function AppContent() {
     }
   };
   useEffect(() => { void loadBuiltIns(); }, []);
+  const loadOtherBooks = async () => {
+    setRemainingStatus('loading');
+    try {
+      const lists = await loadOfflineVocabulary();
+      setBuiltInLists(lists);
+      setRemainingStatus('ready');
+      return lists;
+    } catch (error) {
+      setRemainingStatus('error');
+      throw error;
+    }
+  };
+  useEffect(() => {
+    if (activeTab === 'notebook' && offlineStatus === 'ready' && remainingStatus === 'idle') {
+      void loadOtherBooks().catch(() => {});
+    }
+  }, [activeTab, offlineStatus, remainingStatus]);
+
+  useEffect(() => {
+    if (!startupReady || isAndroidApp || !import.meta.env.PROD || !('serviceWorker' in navigator)) return;
+    const frame = window.requestAnimationFrame(() => {
+      serviceWorkerRegistration ??= navigator.serviceWorker.register(`${import.meta.env.BASE_URL}service-worker.js`);
+      void serviceWorkerRegistration.catch(() => { serviceWorkerRegistration = undefined; });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [startupReady]);
 
   const toggleSpeechAccent = () => {
     const next = speechAccent === 'en-US' ? 'en-GB' : 'en-US';
@@ -106,23 +194,20 @@ function AppContent() {
     localStorage.setItem(LOCAL_STORAGE_SPEECH_ACCENT_KEY, next);
   };
   
-  const [wrongWords, setWrongWords] = useState<WrongWordItem[]>(() => {
-    try {
-      const saved = localStorage.getItem(LOCAL_STORAGE_WRONG_WORDS_KEY);
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
-
-  const [masteredWords, setMasteredWords] = useState<MasteredWordItem[]>(() => {
-    try {
-      const saved = localStorage.getItem(LOCAL_STORAGE_MASTERED_WORDS_KEY);
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [records, setRecords] = useState(() => readLearningRecords(localStorage, accountId));
+  const { wrong: wrongWords, mastered: masteredWords } = records;
+  const setWrongWords = (update: (words: WrongWordItem[]) => WrongWordItem[]) => {
+    learningRevision.current++;
+    setRecords(previous => ({ ...previous, wrong: update(previous.wrong) }));
+  };
+  const setMasteredWords = (update: (words: MasteredWordItem[]) => MasteredWordItem[]) => {
+    learningRevision.current++;
+    setRecords(previous => ({ ...previous, mastered: update(previous.mastered) }));
+  };
+  useEffect(() => {
+    try { saveLearningRecords(localStorage, accountId, records); }
+    catch { setRecordNotice('学习记录暂未保存到本机，请检查设备可用空间。'); }
+  }, [accountId, records]);
 
   // Latest learning records for event and async handlers, so state updaters stay free of cloud writes.
   const wrongWordsRef = React.useRef(wrongWords);
@@ -131,41 +216,67 @@ function AppContent() {
   masteredWordsRef.current = masteredWords;
 
   const [customWordLists, setCustomWordLists] = useState<WordListGroup[]>([]);
+  const [guestData, setGuestData] = useState<{ records: LearningRecords; lists: WordListGroup[] } | null>(null);
   const [listsReady, setListsReady] = useState(false);
+  const [listReadFailed, setListReadFailed] = useState(false);
   useEffect(() => {
+    let current = true;
     void navigator.storage?.persist?.().catch(() => false);
     void listStore.load().then(saved => {
+      if (!current) return;
       // Keep any list created during the brief load.
       setCustomWordLists(current => [...current, ...saved.filter(list => !current.some(added => added.id === list.id))]);
       setListsReady(true);
+    }).catch(() => {
+      if (!current) return;
+      setListReadFailed(true);
+      setListsReady(true);
+      setRecordNotice('本机词本暂时无法读取，请重新打开应用。');
     });
-  }, []);
+    return () => { current = false; };
+  }, [listStore]);
 
+  const deletedListsKey = accountKey(DELETED_LISTS_KEY, accountId);
   const [deletedBuiltInIds, setDeletedBuiltInIds] = useState<string[]>(() => {
-    try { const saved = JSON.parse(localStorage.getItem(DELETED_LISTS_KEY) || '[]'); return Array.isArray(saved) ? saved.filter(id => typeof id === 'string') : []; }
+    try { const saved = JSON.parse(localStorage.getItem(deletedListsKey) || '[]'); return Array.isArray(saved) ? saved.filter(id => typeof id === 'string') : []; }
     catch { return []; }
   });
-  useEffect(() => { localStorage.setItem(DELETED_LISTS_KEY, JSON.stringify(deletedBuiltInIds)); }, [deletedBuiltInIds]);
+  useEffect(() => {
+    try { localStorage.setItem(deletedListsKey, JSON.stringify(deletedBuiltInIds)); }
+    catch { setRecordNotice('词本设置暂未保存到本机，请检查设备可用空间。'); }
+  }, [deletedBuiltInIds, deletedListsKey]);
 
-  const availableWordLists = React.useMemo(() => {
-    const builtInIds = new Set(builtInLists.map(list => list.id));
-    return builtInLists.filter(list => !deletedBuiltInIds.includes(list.id)).map(list => {
-      const extra = customWordLists.find(custom => custom.id === list.id);
-      if (!extra) return list;
-      const merged = new Map(list.words.map(word => [word.id, word]));
-      extra.words.forEach(word => merged.set(word.id, word));
-      return { ...list, words: [...merged.values()], wordCount: merged.size };
-    }).concat(customWordLists.filter(list => !builtInIds.has(list.id)));
-  }, [builtInLists, customWordLists, deletedBuiltInIds]);
+  const availableWordLists = React.useMemo(() => combineWordLists(builtInLists, customWordLists, deletedBuiltInIds),
+    [builtInLists, customWordLists, deletedBuiltInIds]);
+
+  useEffect(() => {
+    if (!accountId) return;
+    let current = true;
+    const guest = readLearningRecords(localStorage, null);
+    void guestListStore.load().catch(() => []).then(lists => {
+      if (current && (guest.wrong.length || guest.mastered.length || lists.length)) setGuestData({ records: guest, lists });
+    });
+    return () => { current = false; };
+  }, [accountId]);
+
+  const useOfflineQuiz = () => {
+    startupCancelled.current = true;
+    const fromDefault = resolveLocalBook(DEFAULT_BOOK_KEY, builtInLists, wrongWords, masteredWords);
+    setQuizPool(fromDefault.words.length ? fromDefault.words : defaultQuizWords);
+    setQuizPoolName('大学四级');
+    setQuizSource({ key: DEFAULT_BOOK_KEY, mode: 'quiz' });
+    setUsingOfflineFallback(true);
+    setActiveTab('quiz');
+    finishStartup();
+  };
 
   // Restore once, after bundled IDs are available. Later cloud reads and settings changes
   // must not navigate away from what the user is doing.
   useEffect(() => {
     if (startupReady || offlineStatus !== 'ready' || !listsReady) return;
-    let cancelled = false;
+    startupCancelled.current = false;
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 15000);
-    setStartupError('');
+    const cancelled = () => controller.signal.aborted || startupCancelled.current;
     void (async () => {
       try {
         if (resolveLocalBook(defaultKey, availableWordLists, wrongWords, masteredWords).key !== defaultKey) forgetBook(defaultKey);
@@ -173,17 +284,21 @@ function AppContent() {
           const book = { path: initialVisit.key.slice(8), name: initialVisit.name || '官方词书' };
           setInitialLibraryBook(book);
           if (initialVisit.mode === 'quiz') {
-            const response = await fetch(getApiUrl(`/api/wordlibrary/book?path=${encodeURIComponent(book.path)}`), { signal: controller.signal });
-            const data = await response.json();
-            if (!response.ok || !data.success || !Array.isArray(data.words) || !data.words.length) throw new Error('上次词书暂时无法加载，请联网后重试。');
-            if (cancelled) return;
-            setQuizPool(data.words); setQuizPoolName(book.name); setActiveTab('quiz');
+            const words = await loadLibraryBook(book.path, controller.signal);
+            if (!words.length) throw new Error('上次词书暂时无法加载，请联网后重试。');
+            if (cancelled()) return;
+            setQuizPool(words); setQuizPoolName(book.name); setActiveTab('quiz');
           } else setActiveTab('library');
-          if (cancelled) return;
+          if (cancelled()) return;
           finishStartup(); recordVisit(initialVisit);
           return;
         }
-        const book = resolveLocalBook(initialVisit.key, availableWordLists, wrongWords, masteredWords);
+        const bundled = initialVisit.key.startsWith('wrong:custom:offline-') && initialVisit.key !== DEFAULT_BOOK_KEY;
+        const lists = bundled
+          ? combineWordLists(await loadOtherBooks(), customWordLists, deletedBuiltInIds)
+          : availableWordLists;
+        if (cancelled()) return;
+        const book = resolveLocalBook(initialVisit.key, lists, wrongWords, masteredWords);
         const mode = book.key === initialVisit.key && book.words.length ? initialVisit.mode : 'browse';
         if (book.key !== initialVisit.key) forgetBook(initialVisit.key);
         const [section, ...target] = book.key.split(':');
@@ -194,17 +309,17 @@ function AppContent() {
         setActiveTab(mode === 'quiz' ? 'quiz' : 'notebook');
         finishStartup(); recordVisit({ key: book.key, mode });
       } catch {
-        if (!cancelled) setStartupError('上次词书暂时无法加载，请联网后重试。');
-      } finally { window.clearTimeout(timeout); }
+        if (!cancelled()) useOfflineQuiz();
+      }
     })();
-    return () => { cancelled = true; controller.abort(); window.clearTimeout(timeout); };
-  }, [offlineStatus, listsReady, startupAttempt]);
+    return () => controller.abort();
+  }, [offlineStatus, listsReady, startupReady]);
 
   // Store only user additions; bundled vocabulary stays in the packaged asset. Saving waits for the
   // stored lists, so the empty initial state never overwrites them.
   useEffect(() => {
-    if (listsReady) void listStore.save(customWordLists);
-  }, [customWordLists, listsReady]);
+    if (listsReady && !listReadFailed) void listStore.save(customWordLists);
+  }, [customWordLists, listsReady, listReadFailed]);
 
   /** Creates a word list only; its words join the 生词本 when answered wrongly in a test. */
   const handleImportCustomList = (words: WordItem[], listName: string) => {
@@ -288,150 +403,51 @@ function AppContent() {
     setCustomWordLists((prev) => prev.filter((l) => l.id !== listId));
   };
 
-  // Save wrong words to LocalStorage whenever modified
   useEffect(() => {
-    try {
-      localStorage.setItem(LOCAL_STORAGE_WRONG_WORDS_KEY, JSON.stringify(wrongWords));
-    } catch (err) {
-      console.error('Failed to save wrongWords to localStorage:', err);
-    }
-  }, [wrongWords]);
-
-  // Save mastered words to LocalStorage whenever modified
-  useEffect(() => {
-    try {
-      localStorage.setItem(LOCAL_STORAGE_MASTERED_WORDS_KEY, JSON.stringify(masteredWords));
-    } catch (err) {
-      console.error('Failed to save masteredWords to localStorage:', err);
-    }
-  }, [masteredWords]);
-
-  // Auth Listener
-  useEffect(() => {
-    let cancelled = false;
-    const refresh = async (firebaseUser: User | null) => {
-      const generation = ++authGeneration.current;
-      const current = () => !cancelled && generation === authGeneration.current && currentFirebaseUser()?.uid === firebaseUser?.uid;
-      setLearningSyncUser(firebaseUser?.uid || null);
-      if (firebaseUser) {
-        const uProfile: UserProfile = {
-          uid: firebaseUser.uid,
-          email: firebaseUser.email,
-          displayName: firebaseUser.displayName,
-          photoURL: firebaseUser.photoURL
-        };
-        setUser(uProfile);
-        try { await retryLearningSync(); } catch { return; }
-        if (!current()) return;
-        const confirmed = confirmedLearningChanges();
-        let readFailed = false;
-        const [wrongRead, masteredRead] = await Promise.allSettled([
-          fetchWrongWordsFromFirestore(firebaseUser.uid),
-          fetchMasteredWordsFromFirestore(firebaseUser.uid),
-        ]);
-        if (!current()) return;
-
-        // Fetch user's wrong words from Firestore and merge
+    if (!accountId) return;
+    let mounted = true;
+    let refreshing: Promise<void> | null = null;
+    let lastRead = 0;
+    const current = () => mounted && currentFirebaseUser()?.uid === accountId;
+    const refresh = () => {
+      if (refreshing) return refreshing;
+      refreshing = (async () => {
         try {
-          if (wrongRead.status === 'rejected') throw wrongRead.reason;
-          const fsWrongWords = wrongRead.value;
-          if (!current()) return;
-          if (fsWrongWords.length > 0 || confirmed.size > 0) {
-            const removedLocally = (id: string) => ['move-mastered', 'delete-wrong'].includes(confirmed.get(id) || '');
-            const cloudIds = new Set(fsWrongWords.map(w => w.id));
-            const localOnly = wrongWordsRef.current.filter(w => !removedLocally(w.id) && !cloudIds.has(w.id));
-            setWrongWords((prevLocal) => {
-              if (!current()) return prevLocal;
-              const map = new Map<string, WrongWordItem>();
-
-              // Load Firestore first
-              fsWrongWords.forEach(w => map.set(w.id, w));
-
-              // Merge local items if not present or has higher count
-              prevLocal.forEach(w => {
-                if (removedLocally(w.id)) return;
-                const existing = map.get(w.id);
-                if (!existing) {
-                  map.set(w.id, w);
-                } else if (w.errorCount > existing.errorCount) {
-                  map.set(w.id, { ...existing, errorCount: w.errorCount });
-                }
-              });
-
-              return Array.from(map.values());
-            });
-            localOnly.forEach(w => { void syncWrongWordToFirestore(firebaseUser.uid, w).catch(console.error); });
+          // A server-authoritative snapshot can replace the local copy only after queued edits commit.
+          for (let attempt = 0; attempt < 2 && current(); attempt++) {
+            try { await retryLearningSync(); } catch { return; }
+            if (!current()) return;
+            const revision = learningRevision.current;
+            const [wrong, mastered] = await Promise.all([
+              fetchWrongWordsFromFirestore(accountId), fetchMasteredWordsFromFirestore(accountId),
+            ]);
+            if (!current()) return;
+            if (revision !== learningRevision.current) continue;
+            const snapshot = mergeCloudRecords(wrong, mastered);
+            setRecords(previous => current() && revision === learningRevision.current ? snapshot : previous);
+            clearConfirmedLearningChanges();
+            lastRead = Date.now();
+            return;
           }
-        } catch (err) {
-          readFailed = true;
-          console.error('Error fetching Firestore wrong words:', err);
+        } catch (error) {
           if (current()) reportLearningReadError();
         }
-
-        // Fetch user's mastered words from Firestore and merge
-        try {
-          if (masteredRead.status === 'rejected') throw masteredRead.reason;
-          const fsMasteredWords = masteredRead.value;
-          if (!current()) return;
-          if (fsMasteredWords.length > 0 || confirmed.size > 0) {
-            const removedLocally = (id: string) => ['move-wrong', 'delete-mastered'].includes(confirmed.get(id) || '');
-            const cloudIds = new Set(fsMasteredWords.map(w => w.id));
-            const localOnly = masteredWordsRef.current.filter(w => !removedLocally(w.id) && !cloudIds.has(w.id));
-            setMasteredWords((prevLocal) => {
-              if (!current()) return prevLocal;
-              const map = new Map<string, MasteredWordItem>();
-              fsMasteredWords.forEach(w => map.set(w.id, w));
-              prevLocal.forEach(w => {
-                if (removedLocally(w.id)) return;
-                if (!map.has(w.id)) map.set(w.id, w);
-              });
-              return Array.from(map.values());
-            });
-            localOnly.forEach(w => { void syncMasteredWordToFirestore(firebaseUser.uid, w).catch(console.error); });
-          }
-        } catch (err) {
-          readFailed = true;
-          console.error('Error fetching Firestore mastered words:', err);
-          if (current()) reportLearningReadError();
-        }
-        if (!readFailed && current()) clearConfirmedLearningChanges();
-
-      } else {
-        setUser(null);
-      }
+      })().finally(() => { refreshing = null; });
+      return refreshing;
     };
     refreshLearning.current = refresh;
-    let unsubscribe = () => {};
-    let listening = false;
-    let starting = false;
-    const startAuth = async () => {
-      if (cancelled || listening || starting) return;
-      starting = true;
-      try {
-        const client = await loadFirebaseAuth();
-        if (cancelled) return;
-        client.completeGoogleRedirectSignIn().catch((error) => {
-          if (cancelled) return;
-          setAuthRedirectError(error?.message || 'Google 登录未完成，请重新尝试。');
-          setIsAuthModalOpen(true);
-        });
-        unsubscribe = client.onAuthStateChanged(client.auth, firebaseUser => {
-          if (!cancelled) void refresh(firebaseUser);
-        });
-        listening = true;
-      } catch (error) {
-        if (!cancelled) { console.error('Authentication initialization failed:', error); reportLearningReadError(); }
-      } finally { starting = false; }
+    void refresh();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastRead > 30000) void refresh();
     };
-    void startAuth();
-    const online = () => {
-      const firebaseUser = currentFirebaseUser();
-      if (firebaseUser) void refresh(firebaseUser);
-      else if (!listening) void startAuth();
+    window.addEventListener('online', refresh);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      mounted = false;
+      window.removeEventListener('online', refresh);
+      document.removeEventListener('visibilitychange', onVisible);
     };
-    window.addEventListener('online', online);
-    return () => { cancelled = true; authGeneration.current++; unsubscribe(); window.removeEventListener('online', online); setLearningSyncUser(null); };
-  }, []);
+  }, [accountId]);
 
   // Google Sign In
   const handleGoogleSignIn = async () => {
@@ -447,10 +463,41 @@ function AppContent() {
   const handleLogout = async () => {
     try {
       await logOut();
-      setUser(null);
     } catch (err) {
       console.error('Logout error:', err);
     }
+  };
+
+  const importGuestData = async () => {
+    if (!accountId || !guestData || currentFirebaseUser()?.uid !== accountId) return;
+    const copied = guestLearningToImport(guestData.records, {
+      wrong: wrongWordsRef.current, mastered: masteredWordsRef.current,
+    });
+    setWrongWords(previous => [...previous, ...copied.wrong]);
+    setMasteredWords(previous => [...previous, ...copied.mastered]);
+    setCustomWordLists(previous => {
+      const next = new Map<string, WordListGroup>(previous.map(book => [book.id, book]));
+      for (const book of guestData.lists) {
+        const existing = next.get(book.id);
+        if (!existing) next.set(book.id, book);
+        else {
+          const words = new Map<string, WordItem>(book.words.map(word => [word.id, word]));
+          existing.words.forEach(word => words.set(word.id, word));
+          next.set(book.id, { ...existing, words: [...words.values()], wordCount: words.size });
+        }
+      }
+      return [...next.values()];
+    });
+    setGuestData(null);
+    setRecordNotice('已将本机游客记录导入当前账号。');
+    const writes = [
+      ...copied.wrong.map(word => syncWrongWordToFirestore(accountId, { ...word, copyIfMissing: true })),
+      ...copied.mastered.map(word => syncMasteredWordToFirestore(accountId, { ...word, copyIfMissing: true })),
+    ];
+    try {
+      await Promise.all(writes);
+      if (currentFirebaseUser()?.uid === accountId) await refreshLearning.current();
+    } catch { /* The account's durable queue retries when connectivity returns. */ }
   };
 
   // Add newly extracted words directly into the pending notebook. The merge is pure: it is run once on the
@@ -499,8 +546,10 @@ function AppContent() {
     return { words: Array.from(map.values()), changes };
   };
   const handleAddWordsToNotebook = (words: WordItem[]) => {
-    const { changes } = mergeIntoNotebook(wrongWordsRef.current, words);
-    setWrongWords((prev) => mergeIntoNotebook(prev, words).words);
+    const alreadyMastered = new Set(masteredWordsRef.current.map(word => word.id));
+    const additions = words.filter(word => !alreadyMastered.has((word.id || word.word).toLowerCase().trim()));
+    const { changes } = mergeIntoNotebook(wrongWordsRef.current, additions);
+    setWrongWords((prev) => mergeIntoNotebook(prev, additions).words);
     if (user && user.uid) {
       changes.forEach((word) => {
         syncWrongWordToFirestore(user.uid, word).catch((err) => console.error('Error syncing word to Firestore:', err));
@@ -527,6 +576,8 @@ function AppContent() {
           id: wordId,
           word: wordItem.word,
           phonetic: wordItem.phonetic || '',
+          phoneticUs: wordItem.phoneticUs,
+          phoneticUk: wordItem.phoneticUk,
           chinese: wordItem.chinese || '',
           exampleSentence: wordItem.exampleSentence || '',
           exampleSentenceCn: wordItem.exampleSentenceCn || '',
@@ -544,8 +595,11 @@ function AppContent() {
     // Sync to Firestore if user logged in
     if (user && user.uid) {
       moveWordToWrongInFirestore(user.uid, {
+        id: wordId,
         word: wordItem.word,
         phonetic: wordItem.phonetic || '',
+        phoneticUs: wordItem.phoneticUs,
+        phoneticUk: wordItem.phoneticUk,
         chinese: wordItem.chinese || '',
         exampleSentence: wordItem.exampleSentence || '',
         exampleSentenceCn: wordItem.exampleSentenceCn || '',
@@ -568,6 +622,8 @@ function AppContent() {
         id: existingWrong.id,
         word: existingWrong.word,
         phonetic: existingWrong.phonetic || '',
+        phoneticUs: existingWrong.phoneticUs,
+        phoneticUk: existingWrong.phoneticUk,
         chinese: existingWrong.chinese || '',
         exampleSentence: existingWrong.exampleSentence || '',
         exampleSentenceCn: existingWrong.exampleSentenceCn || '',
@@ -582,6 +638,8 @@ function AppContent() {
           id: cleanId,
           word: foundPool.word,
           phonetic: foundPool.phonetic || '',
+          phoneticUs: foundPool.phoneticUs,
+          phoneticUk: foundPool.phoneticUk,
           chinese: foundPool.chinese || '',
           exampleSentence: foundPool.exampleSentence || '',
           exampleSentenceCn: foundPool.exampleSentenceCn || '',
@@ -702,8 +760,10 @@ function AppContent() {
     return { words: Array.from(map.values()), changes };
   };
   const handleImportWrongWords = (newItems: WrongWordItem[]) => {
-    const { changes } = mergeImportedWrongWords(wrongWordsRef.current, newItems);
-    setWrongWords((prev) => mergeImportedWrongWords(prev, newItems).words);
+    const alreadyMastered = new Set(masteredWordsRef.current.map(word => word.id));
+    const additions = newItems.filter(word => !alreadyMastered.has((word.id || word.word).toLowerCase().trim()));
+    const { changes } = mergeImportedWrongWords(wrongWordsRef.current, additions);
+    setWrongWords((prev) => mergeImportedWrongWords(prev, additions).words);
     if (user && user.uid) changes.forEach(word => { syncWrongWordToFirestore(user.uid, word).catch(err => console.error(err)); });
   };
 
@@ -735,16 +795,55 @@ function AppContent() {
   const handleImportMasteredWords = (newItems: MasteredWordItem[]) => {
     const { added } = mergeImportedMasteredWords(masteredWordsRef.current, newItems);
     setMasteredWords((prev) => mergeImportedMasteredWords(prev, newItems).words);
+    const masteredIds = new Set(added.map(word => word.id));
+    setWrongWords(previous => previous.filter(word => !masteredIds.has(word.id)));
     if (user && user.uid) added.forEach(word => { syncMasteredWordToFirestore(user.uid, word).catch(err => console.error(err)); });
   };
 
   if (!startupReady) return <div className="flex min-h-dvh items-center justify-center bg-surface p-6 text-center text-primary"><div>
-    <p>{offlineStatus === 'error' ? t('内置词集读取失败。') : startupError || t('正在打开词本…')}</p>
-    {(startupError || offlineStatus === 'error') && <div className="mt-4 flex justify-center gap-3">
-      <button type="button" className="min-h-12 rounded-xl px-4 text-brand-600" onClick={() => offlineStatus === 'error' ? void loadBuiltIns() : setStartupAttempt(value => value + 1)}>{t('重试')}</button>
-      <button type="button" className="min-h-12 rounded-xl px-4 text-brand-600" onClick={() => { setNotebookSubTab('wrong'); setNotebookTarget('all'); setActiveTab('notebook'); finishStartup(); }}>{t('打开全量生词')}</button>
+    <p role="status">{t(offlineStatus === 'error' ? '内置词集读取失败。' : '正在打开词本…')}</p>
+    {offlineStatus === 'error' && <div className="mt-4 flex flex-wrap justify-center gap-2">
+      <button type="button" className="min-h-12 rounded-xl px-4 text-brand-600" onClick={() => void loadBuiltIns()}>{t('重试')}</button>
+      <button type="button" className="min-h-12 rounded-xl px-4 text-brand-600" onClick={() => {
+        setNotebookSubTab('wrong'); setNotebookTarget('all'); setActiveTab('notebook'); finishStartup();
+      }}>{t('打开全量生词')}</button>
     </div>}
+    {offlineStatus === 'ready' && <button type="button" className="mt-4 min-h-12 rounded-xl px-4 text-brand-600"
+      onClick={useOfflineQuiz}>{t('用内置词集继续')}</button>}
   </div></div>;
+
+  const startQuiz = (words: WordItem[], name: string) => {
+    setUsingOfflineFallback(false);
+    setMenuOpen(false);
+    setQuizRound(null);
+    setQuizPool(words);
+    setQuizPoolName(name);
+    setActiveTab('quiz');
+  };
+  const quiz = quizPool.length > 0 ?
+    <QuizView wordPool={quizPool} wordPoolName={quizPoolName} round={quizRound} setRound={setQuizRound}
+      accountId={accountId} fallbackWordPool={defaultQuizWords} onRecordWrongWord={handleRecordWrongWord}
+      onRecordMasteredWord={handleRecordMasteredWord} onGoToWrongWords={() => {
+        setNotebookSubTab('wrong'); setNotebookTarget('all'); setActiveTab('notebook');
+      }} wrongWordsCount={wrongWords.length} speechAccent={speechAccent} />
+    : <div className="quiz-container surface-card p-6 text-center text-secondary">
+      <p>{t(offlineStatus === 'error' ? '内置词集读取失败。' : '当前词本暂无可测试的单词。')}</p>
+      {offlineStatus === 'error' && <button type="button" className="min-h-10 px-3 text-brand-600"
+        onClick={() => void loadBuiltIns()}>{t('重试')}</button>}
+    </div>;
+  const importLocal = guestData && !listReadFailed ? () => { void importGuestData(); } : undefined;
+  const notice = recordNotice ? <div role="status" className="mx-3 mb-3 flex items-center justify-between gap-2 rounded-xl surface-card p-3 text-sm">
+    <span>{t(recordNotice)}</span>
+    <button type="button" className="min-h-10 px-3 text-brand-600" onClick={() => setRecordNotice('')}>{t('关闭')}</button>
+  </div> : null;
+  const fallbackNotice = usingOfflineFallback && activeTab === 'quiz' ? <div role="status" className="quiz-container mb-3 rounded-xl surface-card p-3 text-sm">
+    {t('上次词本暂不可用，当前可练习大学四级。')}
+  </div> : null;
+  const loadingBooks = activeTab === 'notebook' && offlineStatus === 'ready' && remainingStatus !== 'ready' ? <div role="status" className="mx-3 mb-3 rounded-xl surface-card p-3 text-sm">
+    {t(remainingStatus === 'error' ? '其他内置词集暂不可用。' : '正在读取其他内置词集…')}
+    {remainingStatus === 'error' && <button type="button" className="min-h-10 px-3 text-brand-600"
+      onClick={() => void loadOtherBooks().catch(() => {})}>{t('重试')}</button>}
+  </div> : null;
 
   if (compactLayout) {
     const viewKey = activeTab === 'notebook' ? `${notebookSubTab}:${notebookTarget}` : activeTab;
@@ -792,7 +891,6 @@ function AppContent() {
       : activeTab === 'notebook' ? (notebookSubTab === 'wrong' ? t('搜索单词或中文解释') : t('搜索熟词或中文解释')) : null;
     const syncText = !user ? null
       : learningSyncState.error || (learningSyncState.busy ? t('正在同步学习记录…') : learningSyncState.pending > 0 ? t('{n} 项学习记录待同步', { n: learningSyncState.pending }) : null);
-    const startQuiz = (words: WordItem[], name: string) => { setMenuOpen(false); setQuizPool(words); setQuizPoolName(name); setActiveTab('quiz'); };
 
     return (
       <div className="m-root font-sans">
@@ -808,9 +906,11 @@ function AppContent() {
             <MobileMenu
               activeKey={viewKey}
               counts={counts}
-              lists={availableWordLists.map(list => ({ id: list.id, name: list.name, count: list.words.length }))}
+              lists={availableWordLists.map(list => ({ id: list.id, name: list.name, count: list.wordCount ?? list.words.length }))}
               onClose={() => setMenuOpen(false)}
               onOpenView={openView}
+              canResumeQuiz={!!quizRound && !quizRound.finished &&
+                (quizRound.index > 0 || Object.keys(quizRound.answers).length > 0)}
               onManage={manageView}
               onCreateList={createList}
               isDark={resolved === 'dark'}
@@ -820,11 +920,15 @@ function AppContent() {
               user={user}
               onLogin={() => setIsAuthModalOpen(true)}
               onLogout={() => { void handleLogout(); }}
-              sync={{ text: syncText, busy: learningSyncState.busy, onRetry: () => void refreshLearning.current(currentFirebaseUser()) }}
+              onImportGuest={importLocal}
+              sync={{ text: syncText, busy: learningSyncState.busy, onRetry: () => void refreshLearning.current() }}
               version={appVersion}
             />
           }
         >
+          {notice}
+          {fallbackNotice}
+          {loadingBooks}
           <div className={activeTab === 'library' ? undefined : 'hidden'} aria-hidden={activeTab !== 'library'}>
             <WordLibraryView
               initialBook={initialLibraryBook}
@@ -836,23 +940,7 @@ function AppContent() {
             />
           </div>
 
-          {activeTab === 'quiz' && (offlineStatus === 'ready' && quizPool.length > 0 ?
-            <QuizView
-              wordPool={quizPool}
-              wordPoolName={quizPoolName}
-              fallbackWordPool={defaultQuizWords}
-              onRecordWrongWord={handleRecordWrongWord}
-              onRecordMasteredWord={handleRecordMasteredWord}
-              onGoToWrongWords={() => openView('wrong:all')}
-              wrongWordsCount={wrongWords.length}
-              speechAccent={speechAccent}
-            />
-            : <div className="m-empty">
-              {offlineStatus === 'error'
-                ? <><p>{t('内置词集加载失败。')}</p><button type="button" className="m-btn" onClick={() => void loadBuiltIns()}>{t('重试')}</button></>
-                : <p>{offlineStatus === 'ready' ? t('当前词本暂无可测试的单词。') : t('正在读取内置词集…')}</p>}
-            </div>
-          )}
+          {activeTab === 'quiz' && quiz}
 
           {activeTab === 'notebook' && notebookSubTab === 'wrong' && (
             <WrongWordsList
@@ -869,7 +957,7 @@ function AppContent() {
               onImportWrongWords={handleImportWrongWords}
               onImportToWordList={handleMergeWordsIntoWordList}
               onCreateCustomList={handleCreateEmptyWordList}
-              onDeleteCustomList={handleDeleteCustomList}
+              onDeleteCustomList={remainingStatus === 'ready' ? handleDeleteCustomList : undefined}
               speechAccent={speechAccent}
             />
           )}
@@ -893,7 +981,7 @@ function AppContent() {
         <AuthModal
           isOpen={isAuthModalOpen}
           initialErrorMessage={authRedirectError}
-          onClose={() => { setIsAuthModalOpen(false); setAuthRedirectError(''); }}
+          onClose={() => { setIsAuthModalOpen(false); clearAuthError(); }}
           onGoogleSignIn={handleGoogleSignIn}
         />
       </div>
@@ -909,6 +997,7 @@ function AppContent() {
         user={user}
         onOpenAuthModal={() => setIsAuthModalOpen(true)}
         onLogout={handleLogout}
+        onImportGuest={importLocal}
         speechAccent={speechAccent}
         onToggleSpeechAccent={toggleSpeechAccent}
         isDark={resolved === 'dark'}
@@ -916,10 +1005,13 @@ function AppContent() {
       />
 
       <main className="flex-1 py-4 sm:py-8">
+        {notice}
+        {fallbackNotice}
+        {loadingBooks}
         {user && (learningSyncState.pending > 0 || learningSyncState.error || learningSyncState.busy) && (
           <div role="status" className="mx-4 mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/80 px-4 py-2 text-sm dark:bg-slate-800/80">
             <span>{learningSyncState.error || (learningSyncState.busy ? t('正在同步学习记录…') : t('{n} 项学习记录待同步', { n: learningSyncState.pending }))}</span>
-            <button type="button" disabled={learningSyncState.busy} onClick={() => void refreshLearning.current(currentFirebaseUser())}
+            <button type="button" disabled={learningSyncState.busy} onClick={() => void refreshLearning.current()}
               className="min-h-10 min-w-10 rounded-xl px-3 text-brand-600 disabled:opacity-50 dark:text-brand-400">{t('重试同步')}</button>
           </div>
         )}
@@ -929,11 +1021,7 @@ function AppContent() {
             initialBook={initialLibraryBook}
             active={activeTab === 'library'}
             speechAccent={speechAccent}
-            onStartQuizWithWords={(words, bookName) => {
-              setQuizPool(words);
-              setQuizPoolName(bookName);
-              setActiveTab('quiz');
-            }}
+            onStartQuizWithWords={startQuiz}
             onImportCustomList={(words, bookName) => {
               handleImportCustomList(words, bookName);
             }}
@@ -953,24 +1041,7 @@ function AppContent() {
             exit={{ opacity: 0, y: -10 }}
             transition={{ duration: 0.2 }}
           >
-            {activeTab === 'quiz' && (offlineStatus === 'ready' && quizPool.length > 0 ?
-              <QuizView
-                wordPool={quizPool}
-                wordPoolName={quizPoolName}
-                fallbackWordPool={defaultQuizWords}
-                onRecordWrongWord={handleRecordWrongWord}
-                onRecordMasteredWord={handleRecordMasteredWord}
-                onGoToWrongWords={() => {
-                  setNotebookSubTab('wrong');
-                  setActiveTab('notebook');
-                }}
-                wrongWordsCount={wrongWords.length}
-                speechAccent={speechAccent}
-              />
-              : <div className="quiz-container"><div className="surface-card p-6 rounded-2xl text-center text-sm text-secondary">
-                {offlineStatus === 'error' ? <><p>{t('内置词集加载失败。')}</p><button type="button" onClick={() => void loadBuiltIns()} className="mt-3 px-4 py-2 gradient-brand text-white rounded-xl">{t('重试')}</button></> : offlineStatus === 'ready' ? t('当前词本暂无可测试的单词。') : t('正在读取内置词集…')}
-              </div></div>
-            )}
+            {activeTab === 'quiz' && quiz}
 
             {activeTab === 'notebook' && (
               <NotebookView
@@ -982,22 +1053,14 @@ function AppContent() {
                 masteredWords={masteredWords}
                 customWordLists={availableWordLists}
                 onRemoveWrongWord={handleRemoveWrongWord}
-                onStartWrongWordsQuiz={(words, bookName) => {
-                  setQuizPool(words);
-                  setQuizPoolName(bookName || t('生词本'));
-                  setActiveTab('quiz');
-                }}
+                onStartWrongWordsQuiz={(words, bookName) => startQuiz(words, bookName || t('生词本'))}
                 onImportWrongWords={handleImportWrongWords}
                 onImportToWordList={handleMergeWordsIntoWordList}
                 onCreateCustomList={handleCreateEmptyWordList}
-                onDeleteCustomList={handleDeleteCustomList}
+                onDeleteCustomList={remainingStatus === 'ready' ? handleDeleteCustomList : undefined}
                 onRemoveMasteredWord={handleRemoveMasteredWord}
                 onMoveToWrongWords={handleMoveMasteredToWrongWords}
-                onStartMasteredWordsQuiz={(words, bookName) => {
-                  setQuizPool(words);
-                  setQuizPoolName(bookName || t('熟词本'));
-                  setActiveTab('quiz');
-                }}
+                onStartMasteredWordsQuiz={(words, bookName) => startQuiz(words, bookName || t('熟词本'))}
                 onImportMasteredWords={handleImportMasteredWords}
                 speechAccent={speechAccent}
               />
@@ -1020,7 +1083,7 @@ function AppContent() {
       <AuthModal
         isOpen={isAuthModalOpen}
         initialErrorMessage={authRedirectError}
-        onClose={() => { setIsAuthModalOpen(false); setAuthRedirectError(''); }}
+        onClose={() => { setIsAuthModalOpen(false); clearAuthError(); }}
         onGoogleSignIn={handleGoogleSignIn}
       />
     </div>

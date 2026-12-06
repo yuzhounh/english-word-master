@@ -2,6 +2,8 @@ export type LearningKind = 'wrong' | 'mastered' | 'delete-wrong' | 'delete-maste
 export interface LearningWord {
   id?: string; word: string; phonetic?: string; chinese?: string;
   exampleSentence?: string; exampleSentenceCn?: string; errorCount?: number;
+  phoneticUs?: string; phoneticUk?: string; createdAt?: number; lastErrorAt?: number; masteredAt?: number;
+  copyIfMissing?: boolean;
 }
 export interface LearningOperation { id: string; kind: LearningKind; word: LearningWord; createdAt: number }
 export interface LearningSyncState { pending: number; busy: boolean; error: string | null; durable: boolean }
@@ -78,7 +80,12 @@ export class LearningSync {
   private store(uid: string) {
     try { this.persist(uid); }
     catch (error) {
-      this.durable = false; this.error = '待同步操作暂留在当前页面，请保持页面打开后重试。'; this.emit(); throw error;
+      if (uid === this.uid) {
+        this.durable = false;
+        this.error = '待同步操作暂留在当前页面，请保持页面打开后重试。';
+        this.emit();
+      }
+      throw error;
     }
     this.emit();
   }

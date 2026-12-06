@@ -6,6 +6,7 @@ import {
   Github, ExternalLink, ListChecks
 } from 'lucide-react';import { WordItem, LibraryCategoryNode, SpeechAccent } from '../types';
 import { getApiUrl } from '../lib/apiConfig';
+import { loadLibraryBook, readLibraryJson } from '../lib/wordLibrary';
 import { Pagination } from './Pagination';
 import { LibraryTreeSkeleton, WordGridSkeleton } from './ui/Skeleton';
 import { PageHeader } from './ui/PageHeader';
@@ -44,6 +45,13 @@ export const WordLibraryView: React.FC<WordLibraryViewProps> = ({
   const [tree, setTree] = useState<LibraryCategoryNode[]>([]);
   const [loadingTree, setLoadingTree] = useState<boolean>(true);
   const [treeError, setTreeError] = useState<string | null>(null);
+  const [treeAttempt, setTreeAttempt] = useState(0);
+  const bookRequest = React.useRef<AbortController | null>(null);
+  const initialBookOpened = React.useRef(false);
+  useEffect(() => () => {
+    bookRequest.current?.abort();
+    initialBookOpened.current = false;
+  }, []);
 
   // Path navigation stack
   const [navPath, setNavPath] = useState<LibraryCategoryNode[]>([]);
@@ -61,7 +69,6 @@ export const WordLibraryView: React.FC<WordLibraryViewProps> = ({
   useEffect(() => {
     if (active && selectedBook) recordVisit({ key: `library:${selectedBook.path}`, name: selectedBook.name, mode: 'browse' });
   }, [active, selectedBook, recordVisit]);
-  const initialBookOpened = React.useRef(false);
   useEffect(() => {
     if (!initialBook || !active || initialBookOpened.current) return;
     initialBookOpened.current = true;
@@ -83,7 +90,7 @@ export const WordLibraryView: React.FC<WordLibraryViewProps> = ({
   const globalQuery = mobile ? (selectedBook ? '' : chromeSearch) : globalSearch;
   const bookQuery = mobile ? chromeSearch : bookSearch;
   const goUp = () => {
-    if (selectedBook) { setSelectedBook(null); setImportSuccess(false); }
+    if (selectedBook) { bookRequest.current?.abort(); setSelectedBook(null); setImportSuccess(false); }
     else setNavPath(path => path.slice(0, -1));
     chrome?.setSearch('');
   };
@@ -123,28 +130,28 @@ export const WordLibraryView: React.FC<WordLibraryViewProps> = ({
     setImportSuccess(true);
   };
 
-  // Load Word Library Tree on mount
   useEffect(() => {
-    fetchTree();
-  }, []);
-
-  const fetchTree = async () => {
+    if (!active || tree.length > 0) return;
+    const request = new AbortController();
+    let current = true;
+    const timeout = window.setTimeout(() => request.abort(), 8000);
     setLoadingTree(true);
     setTreeError(null);
-    try {
-      const res = await fetch(getApiUrl('/api/wordlibrary/tree'));
-      const data = await res.json();
-      if (data.success && Array.isArray(data.tree)) {
-        setTree(withLibraryWordCounts(data.tree, data.format === 'enriched'));
-      } else {
-        setTreeError(data.error || '无法加载词库树结构');
+    void (async () => {
+      try {
+        const response = await fetch(getApiUrl('/api/wordlibrary/tree'), { signal: request.signal });
+        const data = await readLibraryJson<{ success?: boolean; tree?: LibraryCategoryNode[]; format?: string }>(response);
+        if (!data.success || !Array.isArray(data.tree)) throw new Error('无法加载词库目录。');
+        if (current) setTree(withLibraryWordCounts(data.tree, data.format === 'enriched'));
+      } catch {
+        if (current) setTreeError('暂时无法访问官方词库，请稍后重试。');
+      } finally {
+        window.clearTimeout(timeout);
+        if (current) setLoadingTree(false);
       }
-    } catch (err: any) {
-      setTreeError(err.message || '网络连接失败');
-    } finally {
-      setLoadingTree(false);
-    }
-  };
+    })();
+    return () => { current = false; window.clearTimeout(timeout); request.abort(); };
+  }, [active, treeAttempt]);
 
   // Load specific book content
   const findFolderPathToBook = (
@@ -163,17 +170,22 @@ export const WordLibraryView: React.FC<WordLibraryViewProps> = ({
   };
 
   const navigateToRoot = () => {
+    bookRequest.current?.abort();
     setNavPath([]);
     setSelectedBook(null);
     setGlobalSearch('');
   };
 
   const navigateToFolder = (index: number) => {
+    bookRequest.current?.abort();
     setNavPath(navPath.slice(0, index + 1));
     setSelectedBook(null);
   };
 
   const handleSelectBook = async (book: { name: string; path: string }) => {
+    bookRequest.current?.abort();
+    const request = new AbortController();
+    bookRequest.current = request;
     setGlobalSearch('');
     chrome?.setSearch('');
     const folderPath = findFolderPathToBook(tree, book.path);
@@ -188,17 +200,12 @@ export const WordLibraryView: React.FC<WordLibraryViewProps> = ({
     setCurrentPage(1);
 
     try {
-      const res = await fetch(getApiUrl(`/api/wordlibrary/book?path=${encodeURIComponent(book.path)}`));
-      const data = await res.json();
-      if (data.success && Array.isArray(data.words)) {
-        setBookWords(data.words);
-      } else {
-        setBookError(data.error || '加载词书内容失败');
-      }
-    } catch (err: any) {
-      setBookError(err.message || '网络请求错误');
+      const words = await loadLibraryBook(book.path, request.signal);
+      if (!request.signal.aborted) setBookWords(words);
+    } catch (error) {
+      if (!request.signal.aborted) setBookError(error instanceof Error ? error.message : '无法加载词书。');
     } finally {
-      setLoadingBook(false);
+      if (!request.signal.aborted) setLoadingBook(false);
     }
   };
 
@@ -348,7 +355,8 @@ export const WordLibraryView: React.FC<WordLibraryViewProps> = ({
             <div className="bg-red-50 border border-red-200 rounded-2xl p-6 text-center space-y-3">
               <p className="text-sm text-red-600 font-medium">{treeError}</p>
               <button 
-                onClick={fetchTree}
+                type="button"
+                onClick={() => setTreeAttempt(attempt => attempt + 1)}
                 className="px-4 py-2 bg-red-600 text-white rounded-xl text-xs font-bold hover:bg-red-700 transition-colors shadow-xs"
               >
                 重试加载
@@ -358,7 +366,7 @@ export const WordLibraryView: React.FC<WordLibraryViewProps> = ({
 
           {/* Display Global Search Results */}
           {!loadingTree && globalQuery.trim() !== '' && (
-            <div className="space-y-4">
+                <div className="space-y-4">
               <div className="text-xs font-semibold text-slate-500">
                 找到 {filteredGlobalBooks.length} 本相关词书
               </div>
@@ -370,10 +378,11 @@ export const WordLibraryView: React.FC<WordLibraryViewProps> = ({
               ) : (
                 <div className="library-books-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   {filteredGlobalBooks.map((book) => (
-                    <div
+                    <button
+                      type="button"
                       key={book.path}
                       onClick={() => handleSelectBook(book)}
-                      className="surface-card rounded-2xl p-4 shadow-xs hover:border-brand-400 hover:shadow-md transition-all cursor-pointer group flex items-start gap-3"
+                      className="surface-card rounded-2xl p-4 shadow-xs hover:border-brand-400 hover:shadow-md transition-all cursor-pointer group flex items-start gap-3 text-left min-w-0"
                     >
                       <div className={libraryNodeIconSmClass}>
                         <BookOpen className="w-5 h-5" />
@@ -386,7 +395,7 @@ export const WordLibraryView: React.FC<WordLibraryViewProps> = ({
                           {book.wordCount === undefined ? '词数未知' : `${book.wordCount} 词`}
                         </div>
                       </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
               )}
@@ -399,10 +408,11 @@ export const WordLibraryView: React.FC<WordLibraryViewProps> = ({
               {currentNodes.map((node) => {
                 if (node.type === 'folder') {
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={node.path}
                       onClick={() => setNavPath([...navPath, node])}
-                      className="surface-card rounded-2xl p-5 shadow-xs hover:border-brand-400 hover:shadow-md transition-all cursor-pointer group flex items-center justify-between"
+                      className="surface-card rounded-2xl p-5 shadow-xs hover:border-brand-400 hover:shadow-md transition-all cursor-pointer group flex items-center justify-between text-left min-w-0"
                     >
                       <div className="library-node-heading flex items-center gap-3 min-w-0">
                         <div className={libraryNodeIconClass}>
@@ -418,14 +428,15 @@ export const WordLibraryView: React.FC<WordLibraryViewProps> = ({
                         </div>
                       </div>
                       <ChevronRight className="w-5 h-5 text-slate-300 group-hover:text-brand-600 group-hover:translate-x-0.5 transition-all shrink-0" />
-                    </div>
+                    </button>
                   );
                 } else {
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={node.path}
                       onClick={() => handleSelectBook({ name: node.name, path: node.path })}
-                      className="surface-card rounded-2xl p-5 shadow-xs hover:border-brand-400 hover:shadow-md transition-all cursor-pointer group flex items-center justify-between"
+                      className="surface-card rounded-2xl p-5 shadow-xs hover:border-brand-400 hover:shadow-md transition-all cursor-pointer group flex items-center justify-between text-left min-w-0"
                     >
                       <div className="library-node-heading flex items-center gap-3 min-w-0">
                         <div className={libraryNodeIconClass}>
@@ -441,7 +452,7 @@ export const WordLibraryView: React.FC<WordLibraryViewProps> = ({
                         </div>
                       </div>
                       <ChevronRight className="w-5 h-5 text-slate-300 group-hover:text-brand-600 group-hover:translate-x-0.5 transition-all shrink-0" />
-                    </div>
+                    </button>
                   );
                 }
               })}
