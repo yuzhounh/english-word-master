@@ -52,6 +52,7 @@ export interface WordListGroup {
   updatedAt?: number;
   sourceType?: 'custom' | 'extracted' | 'built_in' | 'wrong' | 'mastered';
   path?: string; // for remote built-in books e.g. "1.全国各大教材版本中小学同步/人教版/人教版一年级起点一年级上.xlsx"
+  libraryPaths?: string[]; // Official library books imported into this notebook.
 }
 
 export interface LibraryCategoryNode {

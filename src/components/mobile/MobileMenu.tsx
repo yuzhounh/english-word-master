@@ -1,17 +1,17 @@
 import React from 'react';
 import {
-  Award, Bookmark, Clock, FileText, Globe, Library, ListChecks, LogIn, LogOut, Moon, Plus, RefreshCw,
+  Award, Bookmark, ChevronDown, Clock, FileText, Globe, Library, ListChecks, LogIn, LogOut, Moon, Plus, RefreshCw,
   Settings, Sun, TriangleAlert, UserRound, Volume2, X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useLongPress } from '../../hooks/useLongPress';
 import { UserProfile, SpeechAccent } from '../../types';
-import { DefaultBookBadge, StartupSettings } from '../NotebookPreferences';
+import { DefaultBookBadge, StartupSettings, useNotebookPreferences } from '../NotebookPreferences';
 import { useCurrentBookQuiz } from './chrome';
 import { useI18n } from '../../i18n';
 import { ModalDialog } from '../ui/ModalDialog';
 
-export interface MenuList { id: string; name: string; count: number }
+export interface MenuList { id: string; name: string; count: number; builtIn: boolean }
 
 interface MobileMenuProps {
   activeKey: string;
@@ -82,6 +82,15 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
   const signedIn = !!user && !user.isGuest;
   const currentQuiz = useCurrentBookQuiz();
   const { t, lang, setLang } = useI18n();
+  const { defaultKey, getLastVisit } = useNotebookPreferences();
+  const shortcutKeys = [...new Set([defaultKey, getLastVisit()?.key, activeKey])];
+  const shortcuts = shortcutKeys.flatMap(key => {
+    const book = lists.find(list => key === `wrong:custom:${list.id}`);
+    return book ? [book] : [];
+  }).slice(0, 2);
+  const otherLists = lists.filter(list => !shortcuts.some(shortcut => list.id === shortcut.id));
+  const customLists = otherLists.filter(list => !list.builtIn);
+  const builtInLists = otherLists.filter(list => list.builtIn);
   const testCurrentBook = () => {
     if (!currentQuiz) { onOpenView('quiz'); return; }
     if (currentQuiz.disabled) return;
@@ -90,6 +99,12 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
   };
   const open = (key: string) => () => onOpenView(key);
   const manage = (key: string) => () => onManage(key);
+  const bookRow = (list: MenuList) => {
+    const key = `wrong:custom:${list.id}`;
+    return <NavRow key={list.id} bookKey={key} icon={FileText} label={list.name} detail={list.count}
+      active={activeKey === key} onClick={open(key)} onLongPress={manage(key)}
+      trailing={<Gear label={t('{name}管理', { name: list.name })} onClick={manage(key)} />} />;
+  };
   return (
     <ModalDialog className="m-page" label={t('词库与设置')} onDismiss={onClose}>
       <div className="m-page-bar">
@@ -107,6 +122,13 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
           <NavRow icon={Library} label={t('官方词库')} detail={counts.library ? t('{n} 本', { n: counts.library }) : undefined}
             active={activeKey === 'library'} onClick={open('library')} />
         </section>
+
+        {shortcuts.length > 0 && (
+          <section className="m-section">
+            <h3 className="px-3 py-1 text-xs font-semibold text-secondary">{t('常用词本')}</h3>
+            {shortcuts.map(bookRow)}
+          </section>
+        )}
 
         <section className="m-section">
           <GroupHeader icon={Bookmark} label={t('生词本')} detail={String(counts.wrong)} gear={{ label: t('生词本管理'), onClick: manage('wrong:all') }} />
@@ -127,14 +149,20 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
         </section>
 
         <section className="m-section">
-          <GroupHeader icon={FileText} label={t('词本')} detail={String(lists.length)} />
-          {lists.map(list => (
-            <NavRow key={list.id} bookKey={`wrong:custom:${list.id}`} icon={FileText} label={list.name} detail={list.count}
-              active={activeKey === `wrong:custom:${list.id}`} onClick={open(`wrong:custom:${list.id}`)}
-              onLongPress={manage(`wrong:custom:${list.id}`)}
-              trailing={<Gear label={t('{name}管理', { name: list.name })} onClick={manage(`wrong:custom:${list.id}`)} />} />
-          ))}
+          {customLists.length > 0 && <GroupHeader icon={FileText} label={t('我的词本')} detail={String(customLists.length)} />}
+          {customLists.map(bookRow)}
           <NavRow icon={Plus} label={t('新建词本')} onClick={onCreateList} />
+          {builtInLists.length > 0 && (
+            <details className="m-book-disclosure">
+              <summary className="m-nav-row">
+                <Ico icon={Library} />
+                <span className="m-nav-label">{t('内置词本')}</span>
+                <span className="m-nav-detail">{t('{n} 本', { n: builtInLists.length })}</span>
+                <ChevronDown className="m-disclosure-arrow h-4 w-4" aria-hidden />
+              </summary>
+              {builtInLists.map(bookRow)}
+            </details>
+          )}
         </section>
 
         <section className="m-section">

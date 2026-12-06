@@ -13,6 +13,7 @@ import { NotebookPreferencesProvider, useNotebookPreferences } from './component
 import { useI18n } from './i18n';
 import { DEFAULT_BOOK_KEY, resolveLocalBook } from './lib/startupPreferences';
 import { loadLibraryBook } from './lib/wordLibrary';
+import { importLibraryNotebook, type LibraryBook } from './lib/libraryNotebook';
 import { useAppVersion } from './lib/appVersion';
 import { WordItem, WrongWordItem, MasteredWordItem, UserProfile, SpeechAccent, WordListGroup } from './types';
 import { AppTab, NotebookSubTab, NotebookCommand } from './types/navigation';
@@ -321,21 +322,37 @@ function AppContent({ user, authRedirectError, clearAuthError }: {
     if (listsReady && !listReadFailed) void listStore.save(customWordLists);
   }, [customWordLists, listsReady, listReadFailed]);
 
-  /** Creates a word list only; its words join the 生词本 when answered wrongly in a test. */
-  const handleImportCustomList = (words: WordItem[], listName: string) => {
-    const cleanName = listName || `自定义词表 ${customWordLists.length + 1}`;
-    const newList: WordListGroup = {
+  const createCustomList = (words: WordItem[], name: string): WordListGroup => ({
       id: 'list-' + Date.now() + '-' + Math.random().toString(36).substr(2, 5),
-      name: cleanName,
+      name,
       description: words.length > 0 ? `从词库导入，包含 ${words.length} 个单词` : '空白词本，可通过导入词汇添加单词',
       words: words,
       wordCount: words.length,
       createdAt: Date.now(),
-      sourceType: 'custom'
-    };
+      sourceType: 'custom',
+  });
 
-    setCustomWordLists((prev) => [newList, ...prev.filter((l) => l.name !== cleanName)]);
+  const handleImportCustomList = (words: WordItem[], name: string) => {
+    const newList = createCustomList(words, name || `自定义词表 ${customWordLists.length + 1}`);
+    setCustomWordLists(previous => [newList, ...previous]);
     return newList.id;
+  };
+
+  const handleImportLibraryBook = (book: LibraryBook, words: WordItem[], mergeInto?: string) => {
+    if (!listsReady || listReadFailed) return;
+    const choice = mergeInto ? { mergeInto } : {
+      separate: createCustomList(words, book.name),
+      builtInNames: availableWordLists.filter(list => list.sourceType === 'built_in').map(list => list.name),
+      officialSuffix: t('（官方词库）'),
+    };
+    setCustomWordLists(previous => importLibraryNotebook(previous, book, words, choice));
+  };
+
+  const openCustomList = (id: string) => {
+    setNotebookSubTab('wrong');
+    setNotebookTarget(`custom:${id}`);
+    setActiveTab('notebook');
+    window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
   const handleCreateEmptyWordList = (listName: string): string | null => {
@@ -883,7 +900,7 @@ function AppContent({ user, authRedirectError, clearAuthError }: {
     const wrongTitles: Record<string, string> = { all: '全量生词', high_error: '顽固难词', recent: '近期新增' };
     const masteredTitles: Record<string, string> = { all: '全量熟词', recent: '近期掌握' };
     const customList = notebookTarget.startsWith('custom:') ? availableWordLists.find(l => `custom:${l.id}` === notebookTarget) : undefined;
-    const title = activeTab === 'quiz' ? t('单词测试 · {name}', { name: quizPoolName })
+    const title = activeTab === 'quiz' ? t('单词测试 · {name}', { name: quizRound?.reviewingWrong ? t('本轮错词') : quizPoolName })
       : activeTab === 'library' ? t('官方词库')
       : notebookSubTab === 'wrong' ? (customList?.name ?? t(wrongTitles[notebookTarget] ?? '词本'))
       : t(masteredTitles[notebookTarget] ?? '全量熟词');
@@ -906,7 +923,9 @@ function AppContent({ user, authRedirectError, clearAuthError }: {
             <MobileMenu
               activeKey={viewKey}
               counts={counts}
-              lists={availableWordLists.map(list => ({ id: list.id, name: list.name, count: list.wordCount ?? list.words.length }))}
+              lists={availableWordLists.map(list => ({
+                id: list.id, name: list.name, count: list.wordCount ?? list.words.length, builtIn: list.sourceType === 'built_in',
+              }))}
               onClose={() => setMenuOpen(false)}
               onOpenView={openView}
               canResumeQuiz={!!quizRound && !quizRound.finished &&
@@ -935,8 +954,10 @@ function AppContent({ user, authRedirectError, clearAuthError }: {
               active={activeTab === 'library'}
               speechAccent={speechAccent}
               onStartQuizWithWords={startQuiz}
-              onImportCustomList={(words, bookName) => { handleImportCustomList(words, bookName); }}
-              onGoToNotebook={() => openView('wrong:all')}
+              notebooks={availableWordLists}
+              canSaveNotebook={listsReady && !listReadFailed}
+              onImportBook={handleImportLibraryBook}
+              onGoToNotebook={openCustomList}
             />
           </div>
 
@@ -1022,13 +1043,10 @@ function AppContent({ user, authRedirectError, clearAuthError }: {
             active={activeTab === 'library'}
             speechAccent={speechAccent}
             onStartQuizWithWords={startQuiz}
-            onImportCustomList={(words, bookName) => {
-              handleImportCustomList(words, bookName);
-            }}
-            onGoToNotebook={() => {
-              setNotebookSubTab('wrong');
-              setActiveTab('notebook');
-            }}
+            notebooks={availableWordLists}
+            canSaveNotebook={listsReady && !listReadFailed}
+            onImportBook={handleImportLibraryBook}
+            onGoToNotebook={openCustomList}
           />
         </div>
 

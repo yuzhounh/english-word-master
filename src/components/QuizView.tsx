@@ -9,7 +9,6 @@ import { PhoneticDisplay } from './ui/PhoneticDisplay';
 import { ProgressBar } from './ui/ProgressBar';
 import { Button } from './ui/Button';
 import { Card } from './ui/Card';
-import { PageHeader } from './ui/PageHeader';
 import { speakEnglish, stopSpeech } from '../lib/speech';
 import { useCompactLayout } from '../hooks/useCompactLayout';
 import { createQuizRound, ROUND_SIZE, summarizeRound, type QuizRound } from '../lib/quizRound';
@@ -83,7 +82,9 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const userAnswers = currentRound?.answers ?? {};
   const isFinished = currentRound?.finished ?? false;
   const { correct: score, wrong: wrongInRound, skipped, answered, accuracy } = summarizeRound(questions, userAnswers);
-  const progressAnchorRef = useRef<HTMLDivElement>(null);
+  const quizFocus = useRef<HTMLDivElement>(null);
+  const nextButton = useRef<HTMLButtonElement>(null);
+  const focusNext = useRef(false);
   const feedbackRef = useRef<HTMLDivElement>(null);
   const revealFeedback = useRef(false);
   const correctCountsKey = accountId ? `wordmaster_correct_counts:${accountId}` : 'wordmaster_correct_counts';
@@ -136,10 +137,13 @@ export const QuizView: React.FC<QuizViewProps> = ({
     });
   };
 
-  const initQuiz = () => {
-    const nextRound = createQuizRound(wordPool, fallbackWordPool);
+  const beginRound = (nextRound: QuizRound) => {
     setRound(nextRound);
     if (nextRound.questions.length > 0) speakText(nextRound.questions[0].word, 300);
+  };
+  const initQuiz = () => beginRound(createQuizRound(wordPool, fallbackWordPool));
+  const reviewWrongWords = () => {
+    beginRound({ ...createQuizRound(wrongInRound, fallbackWordPool), pool: wordPool, reviewingWrong: true });
   };
 
   useEffect(() => {
@@ -152,9 +156,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
     if (userAnswers[currentIndex] !== undefined) return; // Already answered
 
     const currentQ = questions[currentIndex];
-    if (!currentQ) return;
+    if (!currentQ || index < 0 || index >= currentQ.options.length) return;
 
     revealFeedback.current = compactLayout;
+    focusNext.current = !compactLayout;
     setRound(previous => previous?.pool === wordPool
       ? { ...previous, answers: { ...previous.answers, [currentIndex]: index } } : previous);
 
@@ -228,11 +233,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
     }
   };
 
-  // Keyboard shortcut support (Left/Right arrow keys)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
-        (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable]')) ||
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
+        target?.closest('input, textarea, select, [contenteditable]') ||
         document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) {
         return;
       }
@@ -244,16 +249,25 @@ export const QuizView: React.FC<QuizViewProps> = ({
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         handleNext();
+      } else if (!compactLayout && !isAnswered && !e.repeat && /^[1-4]$/.test(e.key) &&
+        target && quizFocus.current?.contains(target)) {
+        e.preventDefault();
+        handleSelectOption(Number(e.key) - 1);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentIndex, questions, userAnswers, isFinished, speechAccent]);
+  }, [currentIndex, questions, userAnswers, isFinished, speechAccent, compactLayout, isAnswered, correctCounts,
+    onRecordWrongWord, onRecordMasteredWord]);
 
   const currentQ = questions[currentIndex];
 
   useLayoutEffect(() => {
+    if (isAnswered && focusNext.current) {
+      focusNext.current = false;
+      nextButton.current?.focus({ preventScroll: true });
+    }
     if (!isAnswered || !revealFeedback.current) return;
     revealFeedback.current = false;
     const feedback = feedbackRef.current;
@@ -263,23 +277,15 @@ export const QuizView: React.FC<QuizViewProps> = ({
   }, [isAnswered]);
 
   useLayoutEffect(() => {
-    if (questions.length === 0 || (!compactLayout && !window.matchMedia('(max-width: 639px)').matches)) return;
-
-    const frame = window.requestAnimationFrame(() => {
-      if (compactLayout) {
+    if (questions.length === 0) return;
+    if (compactLayout) {
+      const frame = window.requestAnimationFrame(() => {
         window.dispatchEvent(new Event('wordmaster:focus-quiz'));
         window.scrollTo({ top: 0, behavior: 'instant' });
-        return;
-      }
-      const anchor = progressAnchorRef.current;
-      const navbar = document.querySelector<HTMLElement>('[data-app-navbar]');
-      if (!anchor || !navbar) return;
-
-      const targetTop = window.scrollY + anchor.getBoundingClientRect().top - navbar.getBoundingClientRect().height;
-      window.scrollTo({ top: Math.max(0, targetTop), behavior: 'instant' });
-    });
-
-    return () => window.cancelAnimationFrame(frame);
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+    if (!isFinished && document.activeElement === document.body) quizFocus.current?.focus({ preventScroll: true });
   }, [currentIndex, questions.length, isFinished, compactLayout]);
 
   if (isFinished) {
@@ -334,8 +340,14 @@ export const QuizView: React.FC<QuizViewProps> = ({
             </div>
           )}
 
-          <div className="flex flex-col sm:flex-row gap-3 pt-2">
-            <Button variant="primary" size="lg" className="flex-1" onClick={initQuiz}>
+          <div className="flex flex-col sm:flex-row sm:flex-wrap gap-3 pt-2">
+            {wrongInRound.length > 0 && (
+              <Button type="button" variant="primary" size="lg" className="flex-1" onClick={reviewWrongWords}>
+                <RotateCcw className="w-4 h-4" aria-hidden />
+                <span>{t('重练本轮错词')}</span>
+              </Button>
+            )}
+            <Button type="button" variant={wrongInRound.length ? 'secondary' : 'primary'} size="lg" className="flex-1" onClick={initQuiz}>
               <RotateCcw className="w-4 h-4" />
               <span>{t('再测一轮')}</span>
             </Button>
@@ -358,21 +370,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
   }
 
   return (
-    <div className="quiz-container space-y-5">
-      <div className="quiz-intro">
-      <PageHeader
-        badge={wordPoolName}
-        badgeIcon={BookOpen}
-        title="四选一单词测验"
-        description="听音辨义，连续答对 3 次自动标记为已掌握"
-        compactOnMobile
-      />
-      </div>
-
-      {!compactLayout && <div ref={progressAnchorRef} className="quiz-progress-sticky">
-        <ProgressBar value={currentIndex + 1} max={questions.length} showLabel />
-      </div>}
-
+    <div ref={quizFocus} tabIndex={compactLayout ? undefined : -1} className="quiz-container space-y-5 focus:outline-none">
       <div className="quiz-mobile-stage space-y-5">
       <Card
         padding="lg"
@@ -385,7 +383,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
           }
         }}
       >
-        <div onClick={(e) => e.stopPropagation()} className="quiz-card-navigation flex items-center justify-between w-full pb-4 border-b border-slate-100 dark:border-slate-700/80">
+        <div onClick={(e) => e.stopPropagation()} className="quiz-card-navigation flex items-center justify-between gap-2 w-full pb-4 border-b border-slate-100 dark:border-slate-700/80">
           <button
             type="button"
             onClick={handlePrev}
@@ -396,13 +394,25 @@ export const QuizView: React.FC<QuizViewProps> = ({
             <span>上一词</span>
           </button>
 
-          <div className="text-sm font-semibold text-slate-500">
-            <span className="text-brand-600 font-bold">{currentIndex + 1}</span> / {questions.length}
+          <div className="min-w-0 max-w-xs flex-1 text-center text-sm font-semibold text-slate-500">
+            <div className="flex items-center justify-center gap-2">
+              {!compactLayout && <span className="flex min-w-0 items-center gap-1.5 text-primary">
+                <BookOpen aria-hidden className="h-4 w-4 shrink-0 text-brand-600" />
+                <span className="truncate">{currentRound?.reviewingWrong ? t('本轮错词') : wordPoolName}</span>
+              </span>}
+              <span className="shrink-0"><span className="text-brand-600 font-bold">{currentIndex + 1}</span> / {questions.length}</span>
+            </div>
+            {!compactLayout && <div aria-hidden className="mx-auto mt-2 max-w-44">
+              <ProgressBar value={currentIndex + 1} max={questions.length} />
+            </div>}
           </div>
 
           <button
+            ref={nextButton}
             type="button"
             onClick={handleNext}
+            onKeyDown={event => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); }}
+            aria-keyshortcuts={!compactLayout && isAnswered ? 'Enter' : undefined}
             className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
               isAnswered
                 ? 'gradient-brand text-white shadow-sm'
@@ -478,6 +488,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 animate={{ opacity: 1, scale: 1 }}
                 transition={{ delay: idx * 0.04, duration: 0.2 }}
                 disabled={isAnswered}
+                aria-keyshortcuts={!compactLayout && !isAnswered ? String(idx + 1) : undefined}
                 onClick={(e) => {
                   e.stopPropagation();
                   handleSelectOption(idx);
@@ -493,6 +504,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
             );
           })}
         </div>
+        {!compactLayout && <p className="text-center text-xs text-muted">{t('1–4 选答 · 答后按 Enter 继续')}</p>}
 
         {isAnswered && (
           <motion.div

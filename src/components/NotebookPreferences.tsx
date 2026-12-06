@@ -8,6 +8,7 @@ import { BookVisit, StartupPreferences, STARTUP_STORAGE_KEY, parseStartupPrefere
 
 interface PreferencesContext {
   defaultKey: string; rememberLast: boolean; initialVisit: BookVisit; ready: boolean;
+  getLastVisit: () => BookVisit | null;
   finishStartup: () => void; recordVisit: (visit: BookVisit) => void;
   setQuizSource: (visit: BookVisit) => void; recordCurrentQuiz: () => void;
   setDefault: (key: string) => void; toggleRemember: () => void; forgetBook: (key: string) => void;
@@ -54,9 +55,10 @@ export const NotebookPreferencesProvider: React.FC<{ children: React.ReactNode; 
       lastVisit: old.lastVisit?.key === key ? { key: 'wrong:all', mode: 'browse' } : old.lastVisit });
   }, [save]);
   const initialVisit = useMemo(() => startupVisit(initial), [initial]);
+  const getLastVisit = useCallback(() => current.current.lastVisit, []);
   const value = useMemo(() => ({ defaultKey: prefs.defaultKey, rememberLast: prefs.rememberLast, initialVisit,
-    ready, finishStartup, recordVisit, setQuizSource, recordCurrentQuiz, setDefault, toggleRemember, forgetBook }),
-  [prefs.defaultKey, prefs.rememberLast, initialVisit, ready, finishStartup, recordVisit, setQuizSource, recordCurrentQuiz, setDefault, toggleRemember, forgetBook]);
+    ready, getLastVisit, finishStartup, recordVisit, setQuizSource, recordCurrentQuiz, setDefault, toggleRemember, forgetBook }),
+  [prefs.defaultKey, prefs.rememberLast, initialVisit, ready, getLastVisit, finishStartup, recordVisit, setQuizSource, recordCurrentQuiz, setDefault, toggleRemember, forgetBook]);
   return <Context.Provider value={value}>{children}{notice && <div role="status" className="fixed bottom-24 left-4 right-4 z-[80] mx-auto flex max-w-md items-center gap-3 rounded-2xl bg-slate-800 px-4 py-3 text-sm text-white shadow-lg">
     <span className="flex-1">{notice}</span><button type="button" aria-label="关闭提示" className="min-h-10 min-w-10" onClick={() => setNotice('')}><X className="mx-auto h-5 w-5" /></button>
   </div>}</Context.Provider>;

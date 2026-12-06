@@ -3,11 +3,13 @@ import type { QuizQuestion, WordItem } from '../types';
 export const ROUND_SIZE = 30;
 
 export interface QuizRound {
+  // The selected source notebook remains stable while reviewing a subset of its questions.
   pool: WordItem[];
   questions: QuizQuestion[];
   index: number;
   answers: Record<number, number>;
   finished: boolean;
+  reviewingWrong?: boolean;
 }
 
 // Partial Fisher–Yates. Only visited positions need to be stored or swapped.

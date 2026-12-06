@@ -16,7 +16,14 @@ export interface ChromeSort {
   options: { value: string; label: string; description: string }[];
   onChange: (value: string) => void;
 }
-export interface ChromeFab { purpose: 'quiz' | 'add'; icon: LucideIcon; label: string; onClick: () => void; disabled?: boolean }
+export interface ChromeFab {
+  purpose: 'quiz' | 'add';
+  icon: LucideIcon;
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  hideFloating?: boolean;
+}
 
 export interface ChromeActions {
   setTitle: (title: string | null) => void;

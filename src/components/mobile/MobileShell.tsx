@@ -119,7 +119,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
           <main className="m-panel">{children}</main>
 
-          {shownFab && !selection && !menuOpen && (
+          {shownFab && !shownFab.hideFloating && !selection && !menuOpen && (
             <button type="button" className="m-fab" disabled={shownFab.disabled} aria-label={shownFab.label} title={shownFab.label} onClick={shownFab.onClick}>
               <shownFab.icon width={24} height={24} strokeWidth={1.8} />
             </button>
